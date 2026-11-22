@@ -1634,9 +1634,7 @@ export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       cancelPhoneVerification
     }}>
       {children}
-      <CustomerAuthModal />
-      <CustomerPortalModal />
-      <MandatoryPhoneModal />
+      {/* Customer login & work card modals hidden per owner request */}
     </CustomerContext.Provider>
   );
 };

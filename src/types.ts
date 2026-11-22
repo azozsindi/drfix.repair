@@ -1033,6 +1033,9 @@ export interface AppSettings {
   snapchat?: string;
   tiktok?: string;
   location?: string;
+  googlePlaceId?: string;
+  googlePlaceName?: string;
+  googleMapsReviewUrl?: string;
   email?: string;
   // Hero Section
   heroTitle?: string;
@@ -1134,7 +1137,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   showContact: true,
   showStats: true,
   showPartners: true,
-  enableCustomerAccounts: true,
+  enableCustomerAccounts: false,
   enableFcmNotifications: true,
   fcmVapidKey: "",
   fcmServerKey: "",
@@ -1144,7 +1147,10 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   copyrightText: "© 2026 جميع الحقوق محفوظة لدى DRFIX",
   commercialRegister: "7055517838",
   privacyPolicyText: "",
-  termsOfServiceText: ""
+  termsOfServiceText: "",
+  googlePlaceId: "ChIJs96CGJpO_icRgnDESTdR6g8",
+  googlePlaceName: "dr.fix",
+  googleMapsReviewUrl: "https://g.page/r/CYJwxEk3UeoPEAI/review"
 };
 
 

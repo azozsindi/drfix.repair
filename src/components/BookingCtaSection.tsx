@@ -4,7 +4,7 @@ import { motion } from 'framer-motion';
 import { 
   Calendar, 
   MapPin, 
-  ShieldCheck, 
+  Cpu, 
   ArrowLeft, 
   ArrowRight,
   Clock,
@@ -72,8 +72,8 @@ export const BookingCtaSection: React.FC<BookingCtaSectionProps> = ({
             </h2>
             <p className="text-xs sm:text-base text-gray-300 leading-relaxed">
               {isAr 
-                ? 'فريق DR.FIX الميكانيكي المتنقل يصل مباشرة إلى موقع سيارتك (المنزل، العمل، أو على الطريق) مجهزاً بأحدث أجهزة الفحص والكمبيوتر مع ضمان معتمد.'
-                : 'DR.FIX mobile mechanics arrive directly at your location (home, office, or roadside) fully equipped with certified diagnostic tools.'}
+                ? 'فريق DR.FIX الميكانيكي المتنقل يصل مباشرة إلى موقع سيارتك (المنزل، العمل، أو على الطريق) مجهزاً بأحدث أجهزة الفحص والكمبيوتر.'
+                : 'DR.FIX mobile mechanics arrive directly at your location (home, office, or roadside) equipped with modern diagnostic tools.'}
             </p>
           </div>
 
@@ -105,13 +105,13 @@ export const BookingCtaSection: React.FC<BookingCtaSectionProps> = ({
 
             <div className="p-3.5 sm:p-4 rounded-2xl bg-white/[0.04] border border-white/10 hover:border-brand-red/40 transition-all text-center flex flex-col items-center gap-1.5 sm:gap-2">
               <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-brand-red/15 border border-brand-red/30 flex items-center justify-center text-brand-red shrink-0">
-                <ShieldCheck className="w-4 h-4 sm:w-5 sm:h-5" />
+                <Cpu className="w-4 h-4 sm:w-5 sm:h-5" />
               </div>
               <h4 className="text-xs sm:text-sm font-bold text-white">
-                {isAr ? 'ضمان معتمد 3 أشهر' : '3-Month Warranty'}
+                {isAr ? 'فحص وتشخيص بالكمبيوتر' : 'Computer Diagnostics'}
               </h4>
               <p className="text-[11px] sm:text-xs text-gray-400">
-                {isAr ? 'فحص كمبيوتر وتقرير إلكتروني موثق' : 'Certified diagnostics & digital report'}
+                {isAr ? 'أحدث أجهزة كشف الأعطال في موقع سيارتك' : 'Modern fault detection at your vehicle location'}
               </p>
             </div>
           </div>

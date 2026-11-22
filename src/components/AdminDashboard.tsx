@@ -16,6 +16,7 @@ import { AdminServicesView } from './admin/AdminServicesView';
 import { AdminOffersView } from './admin/AdminOffersView';
 import { AdminGalleryView } from './admin/AdminGalleryView';
 import { AdminReviewsView } from './admin/AdminReviewsView';
+import { AdminGoogleReviewsManager } from './admin/AdminGoogleReviewsManager';
 
 import { AdminTrendChart, AdminDonutChart, AdminBarChart } from './admin/AdminCharts';
 import { 
@@ -173,7 +174,7 @@ import { formatBytes, getBase64SizeInBytes, compressImage, ImageUploadSizeBadge,
 import { OperationType, handleFirestoreError, isFirestoreQuotaError } from '../lib/firestoreUtils';
 import { sendTelegramNotification, escapeTelegramHtml, DEFAULT_TELEGRAM_BOT_TOKEN, DEFAULT_TELEGRAM_CHAT_ID } from '../lib/telegramUtils';
 import { safeFormatDate } from '../lib/dateUtils';
-import { STATIC_GALLERY, STATIC_TESTIMONIALS } from '../lib/constants';
+import { STATIC_GALLERY } from '../lib/constants';
 import { 
   playNewBookingSound, 
   playTaskAssignedSound, 
@@ -731,6 +732,9 @@ const AdminDashboard = ({
     snapchat: settings.snapchat || '',
     tiktok: settings.tiktok || '',
     location: settings.location || '',
+    googlePlaceId: settings.googlePlaceId || '',
+    googlePlaceName: settings.googlePlaceName || '',
+    googleMapsReviewUrl: settings.googleMapsReviewUrl || '',
     email: settings.email || '',
     heroTitle: settings.heroTitle || '',
     heroSubtitle: settings.heroSubtitle || '',
@@ -851,6 +855,9 @@ const AdminDashboard = ({
       snapchat: settings.snapchat || '',
       tiktok: settings.tiktok || '',
       location: settings.location || '',
+      googlePlaceId: settings.googlePlaceId || '',
+      googlePlaceName: settings.googlePlaceName || '',
+      googleMapsReviewUrl: settings.googleMapsReviewUrl || '',
       email: settings.email || '',
       heroTitle: settings.heroTitle || '',
       heroSubtitle: settings.heroSubtitle || '',
@@ -2604,8 +2611,8 @@ const AdminDashboard = ({
     { id: 'gallery', label: lang === 'ar' ? 'إدارة المعرض والوسائط' : 'Media Gallery', icon: Camera, allowed: userPermissions.canManageContent !== false },
     { id: 'content', label: lang === 'ar' ? 'إدارة المحتوى والعروض' : 'Content & Offers', icon: FileText, allowed: userPermissions.canManageContent !== false },
     { id: 'partners', label: lang === 'ar' ? 'شركاء النجاح' : 'Success Partners', icon: Handshake, allowed: userPermissions.canManageContent !== false },
-    { id: 'reviews', label: lang === 'ar' ? 'التقييمات والآراء' : 'Reviews & Feedback', icon: MessageSquare, allowed: userPermissions.canManageTestimonials !== false },
-    { id: 'testimonials', label: lang === 'ar' ? 'التقييمات والآراء' : 'Reviews & Feedback', icon: MessageSquare, allowed: userPermissions.canManageTestimonials !== false },
+    { id: 'reviews', label: lang === 'ar' ? 'تقييمات خرائط جوجل' : 'Google Maps Reviews', icon: MessageSquare, allowed: userPermissions.canManageTestimonials !== false },
+    { id: 'testimonials', label: lang === 'ar' ? 'تقييمات خرائط جوجل' : 'Google Maps Reviews', icon: MessageSquare, allowed: userPermissions.canManageTestimonials !== false },
     { id: 'notifications', label: lang === 'ar' ? 'إشعارات FCM وتيليجرام' : 'FCM Push & Telegram', icon: Bell, allowed: userPermissions.canManageNotifications !== false },
     { id: 'settings', label: lang === 'ar' ? 'الإعدادات العامة والهوية' : 'General Settings', icon: Settings, allowed: userPermissions.canManageSettings !== false },
     { id: 'help', label: lang === 'ar' ? 'دليل ومزايا النظام' : 'System Manual & Guide', icon: BookOpen, allowed: true },
@@ -4615,232 +4622,41 @@ const AdminDashboard = ({
           )}
 
           {canAccessAdminSections && (activeTab === 'testimonials' || activeTab === 'reviews') && (
-            <motion.div 
-              key="testimonials"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              className="space-y-6"
-            >
-              {/* Testimonials Filter & Search Bar */}
-              <div className="glass-card p-6 border-white/5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-4">
-                  {/* Rating Filters */}
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      onClick={() => setTestimonialRatingFilter('all')}
-                      className={cn(
-                        "px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer",
-                        testimonialRatingFilter === 'all'
-                          ? "bg-brand-red text-white shadow-md shadow-brand-red/20"
-                          : "bg-white/5 text-gray-400 hover:text-white hover:bg-white/10"
-                      )}
-                    >
-                      جميع التقييمات ({testimonials.length + STATIC_TESTIMONIALS.filter(st => !testimonials.some(t => t.name === st.name && t.comment === st.comment)).length})
-                    </button>
-                    {[5, 4, 3, 2, 1].map(r => (
-                      <button
-                        key={r}
-                        onClick={() => setTestimonialRatingFilter(r)}
-                        className={cn(
-                          "px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1 cursor-pointer",
-                          testimonialRatingFilter === r
-                            ? "bg-brand-red text-white shadow-md shadow-brand-red/20"
-                            : "bg-white/5 text-gray-400 hover:text-white hover:bg-white/10"
-                        )}
-                      >
-                        <span>{r}</span>
-                        <Star className="w-3 h-3 fill-current text-brand-red inline" />
-                      </button>
-                    ))}
-                  </div>
-
-                  <button 
-                    onClick={() => {
-                      setTestimonialForm({ name: '', comment: '', rating: 5, reply: '' });
-                      setEditingItem(null);
-                      setIsAdding(true);
-                    }}
-                    className="flex items-center gap-2 px-5 py-2.5 bg-brand-red rounded-xl text-xs font-bold text-white hover:bg-red-700 transition-all shadow-md shadow-brand-red/20 cursor-pointer"
-                  >
-                    <PlusCircle className="w-4 h-4" />
-                    إضافة تقييم جديد
-                  </button>
-                </div>
-
-                {/* Search in comments or names */}
-                <div className="relative">
-                  <Search className="w-4 h-4 text-gray-500 absolute right-4 top-1/2 -translate-y-1/2" />
-                  <input 
-                    type="text"
-                    value={testimonialSearch}
-                    onChange={e => setTestimonialSearch(e.target.value)}
-                    placeholder="ابحث في اسم العميل أو نص التقييم..."
-                    className="w-full bg-black/40 border border-white/10 rounded-xl pr-11 pl-4 py-3 text-xs outline-none focus:border-brand-red transition-all"
-                  />
-                  {testimonialSearch && (
-                    <button 
-                      onClick={() => setTestimonialSearch('')}
-                      className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-500 hover:text-white"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Testimonials List */}
-              <div className="space-y-4">
-                {(() => {
-                  const seen = new Set<string>();
-                  const adminList: any[] = [];
-                  testimonials.forEach(t => {
-                    const key = t.id || `${t.name}-${t.comment}`;
-                    if (!seen.has(key)) {
-                      seen.add(key);
-                      adminList.push(t);
-                    }
-                  });
-                  STATIC_TESTIMONIALS.forEach(st => {
-                    const key = st.id;
-                    const textKey = `${st.name}-${st.comment}`;
-                    if (!seen.has(key) && !seen.has(textKey) && !adminList.some(a => a.name === st.name && a.comment === st.comment)) {
-                      seen.add(key);
-                      seen.add(textKey);
-                      adminList.push({ ...st, id: 'static-' + st.id, isStatic: true });
-                    }
-                  });
-                  return adminList;
-                })()
-                  .filter(t => testimonialRatingFilter === 'all' || (t.rating || 5) === testimonialRatingFilter)
-                  .filter(t => {
-                    if (!testimonialSearch.trim()) return true;
-                    const q = testimonialSearch.toLowerCase().trim();
-                    return (
-                      (t.name || '').toLowerCase().includes(q) ||
-                      (t.comment || '').toLowerCase().includes(q) ||
-                      (t.reply || '').toLowerCase().includes(q)
-                    );
-                  })
-                  .map((t, idx) => {
-                    const displayName = t.name && t.name.trim() ? t.name.trim() : 'زائر';
-                    const initialChar = displayName.charAt(0).toUpperCase();
-                    const starRating = typeof t.rating === 'number' && t.rating >= 1 && t.rating <= 5 ? t.rating : 5;
-
-                    return (
-                      <div key={t.id ? `${t.id}` : `adm-t-${idx}`} className="glass-card p-6 border-white/5 space-y-4 hover:border-white/10 transition-colors">
-                        <div className="flex flex-wrap justify-between items-start gap-4">
-                          <div className="flex items-center gap-4">
-                            <div className="w-11 h-11 bg-brand-red/20 border border-brand-red/30 rounded-2xl flex items-center justify-center font-bold text-brand-red shrink-0 text-base">
-                              {initialChar}
-                            </div>
-                            <div>
-                              <div className="flex items-center gap-2">
-                                <span className="font-bold text-white text-base">{displayName}</span>
-                                {t.isStatic && <span className="text-[10px] bg-white/10 px-2 py-0.5 rounded text-gray-400">افتراضي</span>}
-                              </div>
-                              <div className="flex items-center gap-1 mt-1">
-                                {[...Array(5)].map((_, i) => (
-                                  <Star key={i} className={cn("w-3.5 h-3.5", i < starRating ? "fill-brand-red text-brand-red" : "text-gray-700")} />
-                                ))}
-                                <span className="text-xs text-gray-400 mr-2 font-bold">{starRating}/5</span>
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-1">
-                            <button 
-                              onClick={() => handleEdit('testimonial', t)}
-                              className="p-2 text-gray-400 hover:text-white hover:bg-white/10 rounded-lg transition-colors flex items-center gap-1 text-xs"
-                              title="تعديل التقييم بالكامل"
-                            >
-                              <Edit3 className="w-4 h-4" />
-                              <span className="hidden sm:inline">تعديل</span>
-                            </button>
-                            {!t.isStatic && t.id && (
-                              <button 
-                                onClick={() => handleDelete('testimonials', t.id!)} 
-                                className="p-2 text-gray-400 hover:text-brand-red hover:bg-white/10 rounded-lg transition-colors flex items-center gap-1 text-xs"
-                                title="حذف التعليق"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                                <span className="hidden sm:inline">حذف</span>
-                              </button>
-                            )}
-                          </div>
-                        </div>
-
-                        <p className="text-gray-300 text-sm italic leading-relaxed whitespace-pre-line bg-black/20 p-4 rounded-xl border border-white/5">
-                          "{t.comment}"
-                        </p>
-                        
-                        {/* Admin Reply Section */}
-                        <div className="pt-2 border-t border-white/5">
-                          {replyingTo === t.id ? (
-                            <div className="space-y-3 bg-black/40 p-4 rounded-xl border border-white/10">
-                              <label className="text-xs font-bold text-brand-red uppercase tracking-wider block">
-                                {t.reply ? 'تعديل رد الإدارة:' : 'كتابة رد إداري:'}
-                              </label>
-                              <textarea 
-                                value={replyText}
-                                onChange={(e) => setReplyText(e.target.value)}
-                                rows={2}
-                                className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-sm outline-none focus:border-brand-red text-white resize-none"
-                                placeholder="اكتب ردك هنا..."
-                              />
-                              <div className="flex items-center gap-2 justify-end">
-                                <button 
-                                  onClick={() => {
-                                    setReplyingTo(null);
-                                    setReplyText('');
-                                  }} 
-                                  className="px-4 py-2 bg-white/5 hover:bg-white/10 rounded-xl text-xs text-gray-300 transition-colors"
-                                >
-                                  إلغاء
-                                </button>
-                                <button 
-                                  onClick={() => handleReply(t.id!)} 
-                                  disabled={loading || !replyText.trim()}
-                                  className="px-5 py-2 bg-brand-red rounded-xl text-xs font-bold text-white hover:bg-red-700 transition-colors disabled:opacity-50 cursor-pointer shadow-md shadow-brand-red/20"
-                                >
-                                  {loading ? 'جاري الحفظ...' : 'حفظ الرد'}
-                                </button>
-                              </div>
-                            </div>
-                          ) : t.reply ? (
-                            <div className="bg-white/5 p-4 rounded-xl border border-white/5 text-sm space-y-2">
-                              <div className="text-brand-red font-bold text-xs flex items-center gap-1">
-                                <MessageSquare className="w-3.5 h-3.5" />
-                                رد الإدارة الحالي:
-                              </div>
-                              <p className="text-gray-300 italic">{t.reply}</p>
-                              <button 
-                                onClick={() => {
-                                  setReplyingTo(t.id!);
-                                  setReplyText(t.reply || '');
-                                }}
-                                className="text-xs text-brand-red font-bold hover:underline inline-block pt-1 cursor-pointer"
-                              >
-                                تعديل الرد الإداري
-                              </button>
-                            </div>
-                          ) : (
-                            <button 
-                              onClick={() => {
-                                setReplyingTo(t.id!);
-                                setReplyText('');
-                              }}
-                              className="text-xs text-brand-red font-bold hover:underline flex items-center gap-1 cursor-pointer"
-                            >
-                              <PlusCircle className="w-3.5 h-3.5" />
-                              إضافة رد إداري
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-              </div>
-            </motion.div>
+            <AdminGoogleReviewsManager
+              lang={lang}
+              googlePlaceId={settingsForm.googlePlaceId || settings.googlePlaceId}
+              googlePlaceName={settingsForm.googlePlaceName || settings.googlePlaceName}
+              googleMapsReviewUrl={settingsForm.googleMapsReviewUrl || settings.googleMapsReviewUrl}
+              onSavePlaceBinding={async (binding) => {
+                const updatedSettings = {
+                  ...settingsForm,
+                  googlePlaceId: binding.googlePlaceId,
+                  googlePlaceName: binding.googlePlaceName,
+                  googleMapsReviewUrl: binding.googleMapsReviewUrl
+                };
+                setSettingsForm(updatedSettings);
+                await setDoc(doc(db, 'stats', 'global'), {
+                  ...binding,
+                  updatedAt: serverTimestamp()
+                }, { merge: true });
+                await setDoc(doc(db, 'settings', 'general'), {
+                  ...binding,
+                  updatedAt: serverTimestamp()
+                }, { merge: true });
+                try {
+                  localStorage.setItem(
+                    'drfix_app_settings',
+                    JSON.stringify({ ...DEFAULT_APP_SETTINGS, ...settings, ...updatedSettings })
+                  );
+                } catch {}
+                setDeleteToast({
+                  message: binding.googlePlaceId
+                    ? 'تم ربط ملف خرائط جوجل وعرض التقييمات بالموقع بنجاح ✅'
+                    : 'تم إلغاء ربط ملف خرائط جوجل.',
+                  type: 'success'
+                });
+              }}
+            />
           )}
 
           {canAccessAdminSections && activeTab === 'notifications' && (
@@ -6384,7 +6200,7 @@ const AdminDashboard = ({
                             { id: 'showStats', label: 'إحصائيات الأرقام', icon: BarChart },
                             { id: 'showOffers', label: 'قسم العروض', icon: Tag },
                             { id: 'showGallery', label: 'معرض الصور', icon: Camera },
-                            { id: 'showTestimonials', label: 'آراء العملاء', icon: Star },
+                            { id: 'showTestimonials', label: 'تقييمات خرائط جوجل (Google Maps)', icon: Star },
                             { id: 'showServices', label: 'قسم الخدمات', icon: Wrench },
                             { id: 'showPartners', label: 'صفحة وقسم شركاء النجاح', icon: Handshake },
                             { id: 'showContact', label: 'قسم تواصل معنا', icon: Phone },

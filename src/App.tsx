@@ -102,6 +102,7 @@ import {
 } from './components/CustomerAccountSystem';
 import { BookingTimeSlotPicker } from './components/BookingTimeSlotPicker';
 import { BookingCtaSection } from './components/BookingCtaSection';
+import { ElfsightReviews } from './components/ElfsightReviews';
 import { generateTechnicianAssignmentWhatsAppUrl } from './lib/whatsappUtils';
 import { 
   MaintenanceRecord,
@@ -549,6 +550,9 @@ interface AppSettings {
   snapchat?: string;
   tiktok?: string;
   location?: string;
+  googlePlaceId?: string;
+  googlePlaceName?: string;
+  googleMapsReviewUrl?: string;
   email?: string;
   // Hero Section
   heroTitle?: string;
@@ -628,13 +632,16 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   showContact: true,
   showStats: true,
   showPartners: true,
-  enableCustomerAccounts: true,
+  enableCustomerAccounts: false,
   showPrivacyPolicy: true,
   showTermsOfService: true,
   copyrightText: "© 2026 جميع الحقوق محفوظة لدى DRFIX",
   commercialRegister: "7055517838",
   privacyPolicyText: "",
-  termsOfServiceText: ""
+  termsOfServiceText: "",
+  googlePlaceId: "ChIJs96CGJpO_icRgnDESTdR6g8",
+  googlePlaceName: "dr.fix",
+  googleMapsReviewUrl: "https://g.page/r/CYJwxEk3UeoPEAI/review"
 };
 
 // Audio synthesized notification chimes for bookings and technician assignments
@@ -957,7 +964,7 @@ const Ticker = ({ settings }: { settings: AppSettings }) => {
         'Available Round the Clock',
         'DR. FIX AUTO SERVICES',
         'Certified Technicians to Your Doorstep',
-        'Fast Response & Guaranteed Quality'
+        'Fast Response & Reliable Service'
       ]
     : [
         'خدمة صيانة متنقلة 24/7',
@@ -965,7 +972,7 @@ const Ticker = ({ settings }: { settings: AppSettings }) => {
         'متاح 24 ساعة طوال الأسبوع',
         'DR. FIX AUTO SERVICES',
         'فنيين معتمدين حتى موقعك',
-        'خدمة سريعة وضمان معتمد'
+        'خدمة سريعة وموثوقة'
       ];
 
   const renderList = (keyPrefix: string) => (
@@ -1108,10 +1115,6 @@ const Navbar = ({
 
             <LanguageToggle />
 
-            {settings.enableCustomerAccounts !== false && (
-              <CustomerNavButton />
-            )}
-
             <div className="flex items-center gap-1.5 shrink-0">
               <a 
                 href={`tel:${settings.phone || '0546870807'}`} 
@@ -1189,12 +1192,6 @@ const Navbar = ({
                     )}
                   </button>
                 ))}
-
-                {settings.enableCustomerAccounts !== false && (
-                  <div className="pt-1">
-                    <CustomerNavButton isMobile onAction={() => setIsOpen(false)} />
-                  </div>
-                )}
 
                 <div className="grid grid-cols-2 gap-3 pt-2">
                   <a 
@@ -1274,7 +1271,7 @@ const MobileQuickBar = ({ settings }: { settings: AppSettings }) => {
 
   return (
     <div className="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-brand-black/95 backdrop-blur-xl border-t border-white/10 px-3 py-2 pb-safe shadow-[0_-10px_30px_rgba(0,0,0,0.8)]">
-      <div className="grid grid-cols-4 gap-1.5 max-w-md mx-auto items-center">
+      <div className="grid grid-cols-3 gap-2 max-w-md mx-auto items-center">
         {/* Book Button */}
         <button
           onClick={handleBookClick}
@@ -1304,19 +1301,6 @@ const MobileQuickBar = ({ settings }: { settings: AppSettings }) => {
           <Phone className="w-5 h-5 mb-0.5 text-brand-red" />
           <span className="text-[10px] whitespace-nowrap font-bold">اتصال</span>
         </a>
-
-        {/* Customer Account Button */}
-        <button
-          type="button"
-          onClick={() => {
-            window.dispatchEvent(new CustomEvent('drfix_open_portal'));
-          }}
-          className="flex flex-col items-center justify-center py-1.5 px-1 rounded-xl bg-white/5 border border-white/10 text-gray-300 hover:text-white transition-all active:scale-95 cursor-pointer"
-          title="حسابي وكرت الصيانة"
-        >
-          <User className="w-5 h-5 mb-0.5 text-brand-red" />
-          <span className="text-[10px] whitespace-nowrap font-bold">حسابي</span>
-        </button>
       </div>
     </div>
   );
@@ -2018,6 +2002,7 @@ const BookingForm = ({
   const [isLoading, setIsLoading] = useState(false);
   const [bookingError, setBookingError] = useState<string | null>(null);
   const [confirmedBookingId, setConfirmedBookingId] = useState<string | null>(null);
+  const [lastWhatsappUrl, setLastWhatsappUrl] = useState<string | null>(null);
   const [coords, setCoords] = useState<{ latitude: number; longitude: number } | null>(null);
   const [locating, setLocating] = useState(false);
   const [locationName, setLocationName] = useState('');
@@ -2296,6 +2281,63 @@ const BookingForm = ({
         isImmediate: isImmediateBooking
       };
 
+      const targetPhone = (settings?.whatsapp || '966546870807').replace(/[^0-9]/g, '');
+      const slotLabelAr = isImmediateBooking
+        ? '⚡ خدمة فورية عاجلة'
+        : (selectedTimeSlot ? `${selectedServiceDate} (${selectedTimeSlot})` : selectedServiceDate);
+      const slotLabelEn = isImmediateBooking
+        ? '⚡ Urgent / Immediate Service'
+        : (selectedTimeSlot ? `${selectedServiceDate} (${selectedTimeSlot})` : selectedServiceDate);
+
+      const messageText = lang === 'ar' ? (
+        `*طلب حجز صيانة من موقع DR.FIX*\n` +
+        `🔖 *رقم الحجز:* ${uniqueBookingId}\n\n` +
+        (data.customerName?.trim() ? `*اسم العميل:* ${data.customerName.trim()}\n` : '') +
+        `*ماركة السيارة:* ${data.carMake}\n` +
+        `*موديل السيارة:* ${data.carModel}\n` +
+        `*سنة الصنع:* ${data.carYear}\n` +
+        `*نوع الخدمة:* ${serviceTitle}\n` +
+        `*الموعد المطلوب:* ${slotLabelAr}\n` +
+        `*وصف المشكلة:* ${data.description}\n` +
+        `*رقم الجوال:* ${cleanPhone}\n` +
+        (coords ? `*الموقع الجغرافي:* https://www.google.com/maps?q=${coords.latitude},${coords.longitude}` : (locationName.trim() ? `*الموقع/الحي:* ${locationName.trim()}` : `*المدينة:* جدة`))
+      ) : (
+        `*Service Booking Request from DR.FIX*\n` +
+        `🔖 *Booking ID:* ${uniqueBookingId}\n\n` +
+        (data.customerName?.trim() ? `*Customer Name:* ${data.customerName.trim()}\n` : '') +
+        `*Car Make:* ${data.carMake}\n` +
+        `*Car Model:* ${data.carModel}\n` +
+        `*Year:* ${data.carYear}\n` +
+        `*Service:* ${serviceTitle}\n` +
+        `*Preferred Time:* ${slotLabelEn}\n` +
+        `*Issue:* ${data.description}\n` +
+        `*Phone:* ${cleanPhone}\n` +
+        (coords ? `*Location:* https://www.google.com/maps?q=${coords.latitude},${coords.longitude}` : (locationName.trim() ? `*Location/District:* ${locationName.trim()}` : `*City:* Jeddah`))
+      );
+      const whatsappUrl = `https://api.whatsapp.com/send?phone=${targetPhone}&text=${encodeURIComponent(messageText)}`;
+
+      const redirectToWhatsAppNow = (url: string) => {
+        setLastWhatsappUrl(url);
+        try {
+          trackWhatsAppClick('booking_auto_redirect');
+        } catch {}
+        try {
+          if (window.self === window.top) {
+            window.location.href = url;
+          } else {
+            const link = document.createElement('a');
+            link.href = url;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+          }
+        } catch {
+          window.location.href = url;
+        }
+      };
+
       // Prevent duplicate rapid bookings within 45 seconds for same phone & car without unauthenticated Firestore queries
       const nowMs = Date.now();
       const submissionKey = `drfix_booking_${cleanPhone}_${(normalizedModel || data.carModel).trim().toLowerCase()}`;
@@ -2305,10 +2347,7 @@ const BookingForm = ({
           console.warn('[Website Booking]: Duplicate booking prevented within 45s cooldown.');
           setIsLoading(false);
           setIsSubmitted(true);
-          setTimeout(() => {
-            setIsSubmitted(false);
-            reset();
-          }, 3500);
+          redirectToWhatsAppNow(whatsappUrl);
           return;
         }
         if (typeof sessionStorage !== 'undefined') {
@@ -2320,209 +2359,17 @@ const BookingForm = ({
 
       await addDoc(collection(db, 'maintenance'), bookingDocData);
       
-      // 1b. Automatically open/update customer file in Firestore (توحيد كرت وملف العميل بدون أي تكرار)
-      try {
-        const carInfo = {
-          make: normalizedMake,
-          model: normalizedModel,
-          year: normalizedYear
-        };
-
-        const carItem = {
-          id: 'car_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
-          make: normalizedMake,
-          model: normalizedModel,
-          year: normalizedYear,
-          plateNumber: normalizedPlate,
-          color: '',
-          addedAt: new Date().toISOString()
-        };
-
-        const carSignature = getCarSignature(normalizedMake, normalizedModel, normalizedPlate, normalizedYear);
-
-        // 1. Identify canonical master document ID
-        // If customer is logged in, their Google UID / customer.id is the master ID; otherwise cleanPhone
-        const masterDocId = customer?.id || customer?.googleUid || cleanPhone;
-        const masterRef = doc(db, 'customers', masterDocId);
-
-        // 2. Gather all related candidate documents to prevent and clean duplicates
-        const candidateDocs: { id: string; ref: any; data: any }[] = [];
-        const seenCandidateIds = new Set<string>();
-
-        // Check master doc
-        try {
-          const masterSnap = await getDoc(masterRef);
-          if (masterSnap.exists()) {
-            seenCandidateIds.add(masterSnap.id);
-            candidateDocs.push({ id: masterSnap.id, ref: masterRef, data: masterSnap.data() });
-          }
-        } catch (e) {}
-
-        // Query by phone
-        try {
-          const phoneSnap = await getDocs(query(collection(db, 'customers'), where('phone', '==', cleanPhone)));
-          phoneSnap.forEach(d => {
-            if (!seenCandidateIds.has(d.id)) {
-              seenCandidateIds.add(d.id);
-              candidateDocs.push({ id: d.id, ref: doc(db, 'customers', d.id), data: d.data() });
-            }
-          });
-        } catch (e) {}
-
-        // Query by googleUid if known
-        if (customer?.googleUid) {
-          try {
-            const gSnap = await getDocs(query(collection(db, 'customers'), where('googleUid', '==', customer.googleUid)));
-            gSnap.forEach(d => {
-              if (!seenCandidateIds.has(d.id)) {
-                seenCandidateIds.add(d.id);
-                candidateDocs.push({ id: d.id, ref: doc(db, 'customers', d.id), data: d.data() });
-              }
-            });
-          } catch (e) {}
-        }
-
-        // Query by email if known
-        if (customer?.email) {
-          try {
-            const eSnap = await getDocs(query(collection(db, 'customers'), where('email', '==', customer.email)));
-            eSnap.forEach(d => {
-              if (!seenCandidateIds.has(d.id)) {
-                seenCandidateIds.add(d.id);
-                candidateDocs.push({ id: d.id, ref: doc(db, 'customers', d.id), data: d.data() });
-              }
-            });
-          } catch (e) {}
-        }
-
-        // Query by Name & Phone matching to prevent duplicate files by name
-        if (resolvedCustomerName && !isGenericCustomerName(resolvedCustomerName)) {
-          try {
-            const allCustSnap = await getDocs(collection(db, 'customers'));
-            allCustSnap.forEach(d => {
-              if (!seenCandidateIds.has(d.id)) {
-                const data = d.data();
-                if (areCustomerNamesMatching(data.name, resolvedCustomerName) || areCustomerPhonesMatching(data.phone, cleanPhone)) {
-                  seenCandidateIds.add(d.id);
-                  candidateDocs.push({ id: d.id, ref: doc(db, 'customers', d.id), data });
-                }
-              }
-            });
-          } catch (e) {}
-        }
-
-        // 3. Merge all vehicles, cars, and visits from all candidates
-        let allCars: any[] = [];
-        let allVehicles: any[] = [];
-        let allRemoved: string[] = [];
-        let totalVisits = 0;
-        let totalSpent = 0;
-        let bestName = resolvedCustomerName || customer?.name || '';
-        let bestEmail = customer?.email || '';
-        let bestGoogleUid = customer?.googleUid || (customer?.id !== cleanPhone ? customer?.id : '');
-        let existingNotes = '';
-
-        candidateDocs.forEach(c => {
-          const d = c.data;
-          if (Array.isArray(d.cars)) allCars.push(...d.cars);
-          if (Array.isArray(d.vehicles)) allVehicles.push(...d.vehicles);
-          if (Array.isArray(d.removedCars)) allRemoved.push(...d.removedCars);
-          totalVisits = Math.max(totalVisits, Number(d.totalVisits || 0));
-          totalSpent = Math.max(totalSpent, Number(d.totalSpent || 0));
-          if (d.name && !bestName && d.name !== 'عميل كريم' && d.name !== 'عميل') bestName = d.name;
-          if (d.email && !bestEmail) bestEmail = d.email;
-          if (d.googleUid && !bestGoogleUid) bestGoogleUid = d.googleUid;
-          if (d.notes && !existingNotes.includes(d.notes)) {
-            existingNotes = existingNotes ? `${existingNotes}\n${d.notes}` : d.notes;
-          }
-        });
-
-        // Deduplicate vehicles
-        const hasCarInVehicles = allVehicles.some(v => 
-          areCarsEqual(
-            { make: v.make || '', model: v.model || '', year: v.year || '' }, 
-            carItem
-          )
-        );
-        const updatedVehicles = hasCarInVehicles ? allVehicles : [...allVehicles, carInfo];
-
-        // Deduplicate cars
-        const alreadyInCars = allCars.some(c => areCarsEqual(c, carItem));
-        const wasExplicitlyRemoved = allRemoved.includes(carSignature);
-        let updatedCars = deduplicateCarsList(allCars, allRemoved);
-        if (!alreadyInCars && !wasExplicitlyRemoved) {
-          updatedCars = deduplicateCarsList([...updatedCars, carItem], allRemoved);
-        }
-
-        const newVisits = totalVisits + 1;
-        const finalName = bestName || resolvedCustomerName || 'عميل كريم';
-
-        // 4. Save to the single canonical master document
-        await setDoc(masterRef, {
-          id: masterDocId,
-          name: finalName,
-          phone: cleanPhone,
-          email: bestEmail || '',
-          googleUid: bestGoogleUid || '',
-          city: 'جدة',
-          address: locationName || 'جدة',
-          vehicles: updatedVehicles,
-          cars: updatedCars,
-          totalVisits: newVisits,
-          totalSpent: totalSpent,
-          lastVisitDate: new Date().toISOString(),
-          status: newVisits >= 3 ? 'vip' : 'regular',
-          notes: existingNotes ? `${existingNotes}\n• حجز جديد: ${serviceTitle}` : `حجز خدمة: ${serviceTitle}`,
-          updatedAt: serverTimestamp()
-        }, { merge: true });
-
-        // Maintain existing documents safely without automatic deletion
-
-        // Sync localStorage session if active customer matches, or auto-activate session for the booking customer
-        try {
-          const savedSession = localStorage.getItem('drfix_customer_session');
-          if (savedSession) {
-            const sObj = JSON.parse(savedSession);
-            if (sObj.id === masterDocId || sObj.phone === cleanPhone) {
-              sObj.cars = updatedCars;
-              sObj.phone = cleanPhone;
-              localStorage.setItem('drfix_customer_session', JSON.stringify(sObj));
-              localStorage.removeItem('drfix_customer_logged_out');
-            }
-          } else {
-            // Auto-login newly booking customer so they can view their card & cars immediately
-            const activeProfile = {
-              id: masterDocId,
-              name: finalName,
-              phone: cleanPhone,
-              cars: updatedCars,
-              totalVisits: 1,
-              status: 'active',
-              createdAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString()
-            };
-            localStorage.setItem('drfix_customer_session', JSON.stringify(activeProfile));
-            localStorage.removeItem('drfix_customer_logged_out');
-          }
-        } catch {}
-
-        // Dispatch browser event to instantly update "My Cars" for logged-in customer
-        window.dispatchEvent(new CustomEvent('drfix_customer_cars_updated', {
-          detail: { phone: cleanPhone, car: carItem }
-        }));
-      } catch (custFileErr) {
-        console.warn('Error opening/updating customer file on booking:', custFileErr);
-      }
-
-      // Save phone to localStorage for auto-tracking
-      localStorage.setItem('drfix_customer_phone', cleanPhone);
       setConfirmedBookingId(uniqueBookingId);
 
-      // 2. Trigger Server-side Telegram Notification & Webhook
+      // 2. Trigger Server-side Telegram Notification & Webhook (fast, with keepalive so redirect never drops it)
       let serverNotified = false;
       try {
+        const notifyController = new AbortController();
+        const notifyTimeout = setTimeout(() => notifyController.abort(), 2500);
         const notifyRes = await fetch('/api/notify-booking', {
           method: 'POST',
+          keepalive: true,
+          signal: notifyController.signal,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             bookingId: uniqueBookingId,
@@ -2538,6 +2385,7 @@ const BookingForm = ({
             isImmediate: isImmediateBooking
           })
         });
+        clearTimeout(notifyTimeout);
         if (notifyRes.ok) {
           const resJson = await notifyRes.json();
           if (resJson && resJson.ok && resJson.result && resJson.result.ok) {
@@ -2635,47 +2483,16 @@ const BookingForm = ({
         console.warn('GTM / GA4 event tracking notice:', gtagErr);
       }
 
-      // 3. Prepare WhatsApp Message with Unique Booking ID
-      const messageText = lang === 'ar' ? (
-        `*طلب حجز مؤكد من موقع DR.FIX*\n` +
-        `🔖 *رقم الحجز:* ${uniqueBookingId}\n\n` +
-        `*ماركة السيارة:* ${data.carMake}\n` +
-        `*موديل السيارة:* ${data.carModel}\n` +
-        `*سنة الصنع:* ${data.carYear}\n` +
-        `*نوع الخدمة:* ${serviceTitle}\n` +
-        `*وصف المشكلة:* ${data.description}\n` +
-        `*رقم الجوال:* ${cleanPhone}\n` +
-        (coords ? `*الموقع الجغرافي:* https://www.google.com/maps?q=${coords.latitude},${coords.longitude}` : (locationName.trim() ? `*الموقع/الحي:* ${locationName.trim()}` : `*المدينة:* جدة`))
-      ) : (
-        `*Confirmed Booking Request from DR.FIX*\n` +
-        `🔖 *Booking ID:* ${uniqueBookingId}\n\n` +
-        `*Car Make:* ${data.carMake}\n` +
-        `*Car Model:* ${data.carModel}\n` +
-        `*Year:* ${data.carYear}\n` +
-        `*Service:* ${serviceTitle}\n` +
-        `*Issue:* ${data.description}\n` +
-        `*Phone:* ${cleanPhone}\n` +
-        (coords ? `*Location:* https://www.google.com/maps?q=${coords.latitude},${coords.longitude}` : (locationName.trim() ? `*Location/District:* ${locationName.trim()}` : `*City:* Jeddah`))
-      );
+      // 3. Immediately Redirect Customer to WhatsApp with Pre-filled Booking Details
+      setIsLoading(false);
+      setIsSubmitted(true);
+      reset();
+      setCoords(null);
+      setLocationName('');
+      setLocationError(null);
+      setShowLocationHelp(false);
 
-      // 4. Show Success & Redirect to WhatsApp
-      setTimeout(() => {
-        setIsLoading(false);
-        setIsSubmitted(true);
-
-        const targetPhone = (settings?.whatsapp || '966546870807').replace(/[^0-9]/g, '');
-        const whatsappUrl = `https://api.whatsapp.com/send?phone=${targetPhone}&text=${encodeURIComponent(messageText)}`;
-        window.open(whatsappUrl, '_blank');
-
-        setTimeout(() => {
-          setIsSubmitted(false);
-          reset();
-          setCoords(null);
-          setLocationName('');
-          setLocationError(null);
-          setShowLocationHelp(false);
-        }, 8000);
-      }, 1500);
+      redirectToWhatsAppNow(whatsappUrl);
 
     } catch (dbError) {
       console.error('Failed to write booking to Firebase:', dbError);
@@ -2741,112 +2558,6 @@ const BookingForm = ({
           )}
 
           <form onSubmit={handleSubmit(onSubmit)} className="space-y-6 md:space-y-8 animate-fadeIn">
-            {/* Google Authentication Status / Optional Quick Login Bar */}
-            {isGoogleUser && customer ? (
-              <div className="p-4 rounded-2xl bg-black/60 border border-brand-red/30 flex flex-col sm:flex-row items-center justify-between gap-3 shadow-lg">
-                <div className="flex items-center gap-3 w-full sm:w-auto">
-                  {customer?.photoURL ? (
-                    <img src={customer.photoURL} alt={customer.name} className="w-11 h-11 rounded-full border-2 border-brand-red/40 object-cover shadow-sm shrink-0" referrerPolicy="no-referrer" />
-                  ) : (
-                    <div className="w-11 h-11 rounded-full bg-brand-red/20 border-2 border-brand-red/40 flex items-center justify-center text-brand-red font-black text-base shrink-0">
-                      {customer?.name?.charAt(0) || 'G'}
-                    </div>
-                  )}
-                  <div className="text-right flex-1 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-sm font-bold text-white truncate">{customer?.name}</span>
-                      <span className="px-2 py-0.5 rounded-full bg-brand-red/20 text-brand-red border border-brand-red/30 text-[10px] font-bold flex items-center gap-1">
-                        <CheckCircle2 className="w-3 h-3 text-brand-red" />
-                        {lang === 'ar' ? 'مسجل وموثق بحساب Google' : 'Verified Google Account'}
-                      </span>
-                    </div>
-                    <span className="text-xs text-gray-400 font-mono block truncate">{customer?.email || customer?.phone}</span>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={logout}
-                  className="w-full sm:w-auto text-xs text-gray-400 hover:text-white px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 transition-all cursor-pointer flex items-center justify-center gap-1.5 shrink-0"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>{lang === 'ar' ? 'تبديل الحساب' : 'Switch Account'}</span>
-                </button>
-              </div>
-            ) : (
-              <div className="p-4 rounded-2xl bg-gradient-to-r from-neutral-900/90 via-black/80 to-neutral-900/90 border border-white/10 flex flex-col sm:flex-row items-center justify-between gap-3 shadow-lg">
-                <div className="flex items-center gap-3 text-right">
-                  <div className="w-10 h-10 rounded-xl bg-white/10 border border-white/20 flex items-center justify-center shrink-0">
-                    <svg className="w-5 h-5" viewBox="0 0 24 24">
-                      <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
-                      <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
-                      <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"/>
-                      <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"/>
-                    </svg>
-                  </div>
-                  <div>
-                    <div className="text-xs sm:text-sm font-bold text-white flex items-center gap-2">
-                      <span>{lang === 'ar' ? 'تسجيل وتوثيق سريع بحساب Google' : 'Sign in with Google'}</span>
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-brand-red/20 text-brand-red font-bold">
-                        {lang === 'ar' ? 'اختياري وموصى به' : 'Optional'}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-gray-400">
-                      {lang === 'ar' 
-                        ? 'لحفظ سجل سياراتك وتتبع الفني المباشر بالخريطة، أو عَبّئ بيانات الموعد مباشرة بالأسفل.' 
-                        : 'Enables live tracking & vehicle history, or fill form directly below.'}
-                    </p>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleGoogleSignIn}
-                  disabled={isGoogleSigningIn}
-                  className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-white hover:bg-gray-100 text-black text-xs font-bold transition-all flex items-center justify-center gap-2 shrink-0 cursor-pointer shadow-md active:scale-95"
-                >
-                  {isGoogleSigningIn ? (
-                    <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-black" />
-                      <span>{lang === 'ar' ? 'جارٍ التحقق...' : 'Signing in...'}</span>
-                    </>
-                  ) : (
-                    <>
-                      <span>{lang === 'ar' ? 'دخول سريع بـ Google' : 'Quick Sign in'}</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            )}
-
-            {customer && customer.cars && customer.cars.length > 0 && (
-              <div className="p-3.5 bg-brand-red/10 border border-brand-red/25 rounded-2xl animate-fadeIn">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-bold text-white flex items-center gap-1.5">
-                    <Car className="w-4 h-4 text-brand-red" />
-                    سياراتك المحفوظة في حسابك:
-                  </span>
-                  <span className="text-[10px] text-gray-400">انقر لتعبئة بيانات السيارة فوراً</span>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {customer.cars.map(c => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => {
-                        setValue('carMake', c.make);
-                        setValue('carModel', c.model);
-                        setValue('carYear', c.year);
-                      }}
-                      className="px-3 py-1.5 rounded-xl bg-black/60 hover:bg-brand-red border border-white/10 hover:border-brand-red text-white text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-sm group"
-                    >
-                      <span>🚗 {c.make} {c.model} ({c.year})</span>
-                      {c.plateNumber && <span className="text-[10px] text-gray-400 group-hover:text-white font-mono">[{c.plateNumber}]</span>}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
             <div className="grid sm:grid-cols-2 md:grid-cols-3 gap-3.5 sm:gap-4 md:gap-6">
               <div className="space-y-2">
                 <label className="text-xs md:text-sm font-display font-bold text-gray-400 uppercase tracking-wider">{t.booking.carMake}</label>
@@ -3035,40 +2746,34 @@ const BookingForm = ({
                 )}
                 <p className="text-gray-300 text-base max-w-md">{t.booking.successDesc}</p>
                 <p className="text-xs text-gray-400 mt-3">
-                  {lang === 'ar' ? 'تم إرسال طلبك بنجاح وجاري تجهيز الخدمة فوراً.' : 'Your request was successfully submitted and is being processed.'}
+                  {lang === 'ar'
+                    ? 'جاري تحويلك مباشرة إلى واتساب لإرسال تفاصيل طلبك...'
+                    : 'Redirecting you directly to WhatsApp with your booking details...'}
                 </p>
                 <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
                   <a
-                    href={`https://api.whatsapp.com/send?phone=${(settings.whatsapp || '966546870807').replace(/\+/g, '').replace(/[^0-9]/g, '')}&text=${encodeURIComponent(lang === 'ar' ? `السلام عليكم، حجزت صيانة سيارة عبر الموقع برقم #${confirmedBookingId || ''}` : `Hello, I booked a car service appointment #${confirmedBookingId || ''}`)}`}
+                    href={
+                      lastWhatsappUrl ||
+                      `https://api.whatsapp.com/send?phone=${(settings?.whatsapp || '966546870807').replace(/\+/g, '').replace(/[^0-9]/g, '')}&text=${encodeURIComponent(lang === 'ar' ? `السلام عليكم، حجزت صيانة سيارة عبر الموقع برقم #${confirmedBookingId || ''}` : `Hello, I booked a car service appointment #${confirmedBookingId || ''}`)}`
+                    }
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="px-5 py-3 bg-brand-red hover:bg-red-700 text-white rounded-xl font-bold text-xs sm:text-sm flex items-center gap-2 shadow-lg shadow-brand-red/25 cursor-pointer transition-all active:scale-95"
+                    className="px-6 py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-sm flex items-center gap-2 shadow-lg shadow-emerald-600/25 cursor-pointer transition-all active:scale-95"
                   >
                     <MessageCircle className="w-4 h-4" />
-                    <span>{lang === 'ar' ? 'تأكيد عبر واتساب' : 'Confirm via WhatsApp'}</span>
+                    <span>{lang === 'ar' ? 'فتح واتساب الآن' : 'Open WhatsApp Now'}</span>
                   </a>
-                  <button 
-                    type="button"
-                    onClick={() => {
-                      setIsSubmitted(false);
-                      window.dispatchEvent(new CustomEvent('drfix_open_portal'));
-                    }}
-                    className="px-5 py-3 bg-brand-red hover:bg-red-700 text-white rounded-xl font-bold text-xs sm:text-sm flex items-center gap-2 shadow-lg shadow-brand-red/20 cursor-pointer transition-all active:scale-95"
-                  >
-                    <Clock className="w-4 h-4" />
-                    <span>{lang === 'ar' ? 'متابعة حالة الحجز في كرت الصيانة' : 'Track Booking in Service Card'}</span>
-                  </button>
                   <Link
                     to="/"
                     onClick={() => setIsSubmitted(false)}
-                    className="px-4 py-3 bg-white/10 hover:bg-white/20 rounded-xl text-white font-bold text-xs sm:text-sm transition-all cursor-pointer flex items-center gap-1.5"
+                    className="px-4 py-3.5 bg-white/10 hover:bg-white/20 rounded-xl text-white font-bold text-xs sm:text-sm transition-all cursor-pointer flex items-center gap-1.5"
                   >
-                    <span>{lang === 'ar' ? 'العودة للرئيسية 🏠' : 'Back to Home 🏠'}</span>
+                    <span>{lang === 'ar' ? 'العودة للرئيسية' : 'Back to Home'}</span>
                   </Link>
                   <button 
                     type="button"
                     onClick={() => setIsSubmitted(false)}
-                    className="px-4 py-3 bg-white/5 hover:bg-white/10 rounded-xl text-gray-300 hover:text-white font-bold text-xs sm:text-sm transition-all cursor-pointer"
+                    className="px-4 py-3.5 bg-white/5 hover:bg-white/10 rounded-xl text-gray-300 hover:text-white font-bold text-xs sm:text-sm transition-all cursor-pointer"
                   >
                     {t.booking.close}
                   </button>
@@ -3079,498 +2784,6 @@ const BookingForm = ({
         </motion.div>
       </div>
     </section>
-  );
-};
-
-const TestimonialCard = React.memo(({ name, comment, rating, reply }: { name?: string, comment?: string, rating?: number, reply?: string }) => {
-  const { t, lang } = useLanguage();
-  const safeName = name && name.trim() ? name.trim() : (lang === 'ar' ? 'عميل معتمد' : 'Customer');
-  const initial = safeName.charAt(0).toUpperCase();
-  const safeRating = typeof rating === 'number' && rating >= 1 && rating <= 5 ? rating : 5;
-  const rawComment = comment?.trim() || '';
-
-  return (
-    <div 
-      className="glass-card relative p-4 rounded-2xl border border-white/10 hover:border-brand-red/40 transition-all duration-300 shadow-md flex flex-col justify-between overflow-hidden whitespace-normal break-words w-full box-border h-[195px] sm:h-[205px] bg-gradient-to-b from-white/[0.04] to-black/40 group select-none"
-    >
-      <Quote className="w-6 h-6 text-white/[0.03] group-hover:text-brand-red/[0.08] transition-colors absolute top-3 left-3 pointer-events-none rotate-180" />
-
-      <div className="relative z-10 flex-1 min-h-0 flex flex-col">
-        {/* Author Header */}
-        <div className="flex items-center justify-between gap-2 mb-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-gradient-to-tr from-brand-red/30 to-brand-red/10 border border-brand-red/30 flex items-center justify-center font-bold text-brand-red text-xs shrink-0 shadow-inner">
-              {initial}
-            </div>
-            <div className="min-w-0">
-              <span className="font-bold text-xs text-white truncate block max-w-[120px] sm:max-w-[150px]">{safeName}</span>
-              <div className="flex items-center gap-1 text-[10px] text-gray-400 font-medium">
-                <CheckCircle2 className="w-2.5 h-2.5 text-brand-red shrink-0" />
-                <span>{lang === 'ar' ? 'عميل موثق' : 'Verified'}</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="flex gap-0.5 shrink-0 bg-white/[0.03] px-1.5 py-0.5 rounded-md border border-white/5">
-            {[...Array(5)].map((_, i) => (
-              <Star key={i} className={cn("w-2.5 h-2.5 sm:w-3 sm:h-3", i < safeRating ? "text-brand-red fill-brand-red" : "text-gray-700")} />
-            ))}
-          </div>
-        </div>
-
-        {/* Comment Text */}
-        <p className="text-gray-200 text-xs leading-relaxed break-words font-sans line-clamp-3 flex-1 overflow-hidden mt-0.5">
-          "{rawComment || (lang === 'ar' ? 'خدمة صيانة وفحص ممتازة، شكراً لفريق دكتور فيكس.' : 'Great service, highly recommended.')}"
-        </p>
-      </div>
-
-      {/* Reply or Footer */}
-      <div className="relative z-10 mt-2 pt-2 border-t border-white/5 shrink-0">
-        {reply ? (
-          <div className={cn(
-            "bg-brand-red/10 px-2.5 py-1.5 rounded-lg border-brand-red text-xs transition-all",
-            lang === 'ar' ? "border-r-2" : "border-l-2"
-          )}>
-            <div className="text-[9px] font-bold text-brand-red uppercase tracking-wider flex items-center gap-1 mb-0.5">
-              <ShieldCheck className="w-2.5 h-2.5 shrink-0" />
-              <span>{lang === 'ar' ? 'رد الإدارة' : t.testimonials.adminReply}</span>
-            </div>
-            <p className="text-gray-300 text-[11px] leading-snug break-words font-sans line-clamp-1">
-              {reply}
-            </p>
-          </div>
-        ) : (
-          <div className="flex items-center justify-between text-[10px] text-gray-400">
-            <span className="text-gray-400 truncate">
-              {lang === 'ar' ? 'صيانة وفحص متنقل بجدة' : 'Mobile Car Repair'}
-            </span>
-            <span className="font-mono text-brand-red font-bold shrink-0">{safeRating}.0 / 5.0 ★</span>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-});
-
-const STATIC_TESTIMONIALS = [
-  { id: 'st1', name: "أم ميهو", comment: "والله ما قصر المهندس محمد، استلم سيارتي من عند باب البيت ورجعها في نفس اليوم مصلحة ونظيفة وريحتها تفتح النفس! خدمة تريح البال خصوصاً للأمهات اللي ما يمديهم يروحون الورش.", rating: 5, reply: "الله يسعدك يا أم ميهو، تشرفنا بخدمتك وخدمة عائلتك الكريمة دائماً." },
-  { id: 'st2', name: "أحمد القحطاني", comment: "خدمة ممتازة جداً، استلموا السيارة من البيت ورجعوها في نفس اليوم نظيفة ومصلحة. المهندس محمد قمة في الأخلاق والأمانة.", rating: 5, reply: "شكراً لثقتك يا أستاذ أحمد، تشرفنا بخدمتك دائماً." },
-  { id: 'st3', name: "فارس الغامدي", comment: "عجبني إنه يغسل السيارة قبل لا يجيبها ههههههههههههههههه، صراحة خدمة فندقية مو بس صيانة! الله يبارك لكم.", rating: 5, reply: "الله يسعدك أستاذ فارس، رضاكم وغسيل السيارة واجبنا." },
-  { id: 'st4', name: "أم راكان", comment: "أول مرة أتعامل مع دكتور فيكس وانبهرت من الصدق والأمانة. حددوا المشكلة بدقة وصلحوها بسعر جداً مناسب.", rating: 5, reply: "شهادة نعتز فيها يا أم راكان، في خدمتكم دوماً." },
-  { id: 'st5', name: "خالد الحربي", comment: "أفضل مركز صيانة تعاملت معه في جدة. دقة في المواعيد وشغل احترافي وسعر منافس جداً مقارنة بالوكالة.", rating: 5 },
-  { id: 'st6', name: "مرام السلمي", comment: "وفروا علي عناء الذهاب للورشة، الخدمة من الباب للباب مريحة جداً. شكراً دكتور فيكس على الاحترافية.", rating: 5 },
-  { id: 'st7', name: "أبو فهد الزهراني", comment: "صيانة كهرباء وبرمجة كومبيوتر على أعلى مستوى. فحصوا السيارة بالكامل وطلعوا العطل بدون لف ودوران.", rating: 5, reply: "حياك الله يا أبو فهد، دائماً في خدمتكم." },
-  { id: 'st8', name: "سلطان العتيبي", comment: "المهندس محمد سندي فنان ومحترف، صلح لي مشكلة معقدة في الكهرباء عجزت عنها الوكالة وبسعر معقول جداً.", rating: 5, reply: "شهادة نعتز بها يا أستاذ سلطان، في خدمتكم دائماً." },
-  { id: 'st9', name: "أم عبدالعزيز", comment: "سيارتي طفت علي بالشارع وجاني الفني بسرعة فائقة وشغلها، وبعدين كملوا الصيانة عندهم بالمركز. قمة الاحترام وسرعة التجاوب.", rating: 5, reply: "الحمد لله على سلامتك يا أم عبدالعزيز، هدفنا راحتكم وسلامتكم." },
-  { id: 'st10', name: "خلود العمودي", comment: "أفضل شيء إنهم يجونك لين البيت، ما عاد أشيل هم الورش والزحمة. تعامل راقي وأمانة لا يعلى عليها.", rating: 5 },
-  { id: 'st11', name: "عبدالله الشريف", comment: "غيرت الفحمات وزيت القير، الشغل نظيف ودقيق جداً وفحصوا السيارة بالكامل بالكمبيوتر مجاناً.", rating: 5 },
-  { id: 'st12', name: "سارة باهبري", comment: "تجربة ممتازة وخدمة سريعة ومريحة جداً، كل شيء تم وأنا في بيتي وبكل شفافية في الأسعار.", rating: 5 },
-  { id: 'st13', name: "فيصل باوزير", comment: "برمجة الحساسات وفحص الماكينة كان ممتاز وسريع، استلمت تقرير مفصل عن حالة السيارة.", rating: 5 },
-  { id: 'st14', name: "نورة الشهري", comment: "تعامل راقي وسرعة استجابة مذهلة. سيارتي تعطلت فجأة وجاني الفني للبيت وصلحها في وقت قياسي.", rating: 5, reply: "الحمد لله على سلامتك وسلامة سيارتك أخت نورة." },
-  { id: 'st15', name: "أبو تالين", comment: "السمكرة والدهان عندهم ما شاء الله لا قوة إلا بالله، رجعت السيارة وكالة كأنها ما انصدمت أبداً.", rating: 5, reply: "ألف سلامة عليك يا أبو تالين، وتتهنى بالموتر إن شاء الله." },
-  { id: 'st16', name: "ماجد الدوسري", comment: "سمكرة ورش صدام بجودة وكالة تماماً بدون أي فرق باللون. فنانين بمعنى الكلمة!", rating: 5 },
-  { id: 'st17', name: "رائد باجعفر", comment: "فحص شامل وتكييف السيارة رجع ثلج بعد صيانة الكمبروسر. أسعارهم واضحة وشغلهم مضمون.", rating: 5 },
-  { id: 'st18', name: "طارق المالكي", comment: "سرعة في الإنجاز وشفافية في الأسعار بدون أي مبالغة. أفضل تجربة صيانة سيارات في جدة بلا منازع.", rating: 5 }
-];
-
-const Testimonials = () => {
-  const [testimonials, setTestimonials] = useState<TestimonialData[]>(() => {
-    try {
-      const cached = localStorage.getItem('drfix_cached_testimonials');
-      if (cached) return JSON.parse(cached);
-    } catch {}
-    return STATIC_TESTIMONIALS as any;
-  });
-  const [loading, setLoading] = useState(false);
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const [isMouseDown, setIsMouseDown] = useState(false);
-  const [startX, setStartX] = useState(0);
-  const [scrollLeftState, setScrollLeftState] = useState(0);
-  const { t, lang } = useLanguage();
-
-  useEffect(() => {
-    // Listen to testimonials collection without restrictive orderBy so all docs load
-    const q = collection(db, 'testimonials');
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const data = snapshot.docs.map(doc => ({
-        id: doc.id,
-        ...doc.data()
-      })) as TestimonialData[];
-      
-      // Sort with safe timestamp parsing so missing createdAt docs are never excluded
-      data.sort((a, b) => {
-        const timeA = a.createdAt?.toMillis?.() || (a.createdAt?.seconds ? a.createdAt.seconds * 1000 : (a.createdAt ? new Date(a.createdAt).getTime() : 0));
-        const timeB = b.createdAt?.toMillis?.() || (b.createdAt?.seconds ? b.createdAt.seconds * 1000 : (b.createdAt ? new Date(b.createdAt).getTime() : 0));
-        return timeB - timeA;
-      });
-      
-      setTestimonials(data);
-      try { localStorage.setItem('drfix_cached_testimonials', JSON.stringify(data)); } catch {}
-      setLoading(false);
-    }, (error) => {
-      if (!isFirestoreQuotaError(error)) {
-        console.error("Error fetching testimonials:", error);
-      } else {
-        console.warn("[Firestore Quota] Testimonials using offline/static fallback.");
-        try { unsubscribe(); } catch {}
-      }
-      handleFirestoreError(error, OperationType.LIST, 'testimonials');
-      setLoading(false);
-    });
-
-    return () => unsubscribe();
-  }, []);
-
-  const handleMouseDown = (e: React.MouseEvent) => {
-    if (!scrollRef.current) return;
-    setIsMouseDown(true);
-    setStartX(e.pageX - scrollRef.current.offsetLeft);
-    setScrollLeftState(scrollRef.current.scrollLeft);
-  };
-
-  const handleMouseLeaveOrUp = () => {
-    setIsMouseDown(false);
-  };
-
-  const handleMouseMove = (e: React.MouseEvent) => {
-    if (!isMouseDown || !scrollRef.current) return;
-    e.preventDefault();
-    const x = e.pageX - scrollRef.current.offsetLeft;
-    const walk = (x - startX) * 1.5;
-    scrollRef.current.scrollLeft = scrollLeftState - walk;
-  };
-
-  const scroll = (direction: 'left' | 'right') => {
-    if (scrollRef.current) {
-      const { clientWidth } = scrollRef.current;
-      const scrollAmount = direction === 'left' ? -clientWidth * 0.75 : clientWidth * 0.75;
-      
-      scrollRef.current.scrollBy({
-        left: scrollAmount,
-        behavior: 'smooth'
-      });
-    }
-  };
-
-  const displayData = React.useMemo(() => {
-    const seen = new Set<string>();
-    const merged: TestimonialData[] = [];
-
-    testimonials.forEach(t => {
-      const key = t.id || `${t.name}-${t.comment}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        merged.push(t);
-      }
-    });
-
-    STATIC_TESTIMONIALS.forEach(staticT => {
-      const key = staticT.id;
-      const textKey = `${staticT.name}-${staticT.comment}`;
-      const duplicate = merged.some(m => m.id === staticT.id || (m.name === staticT.name && m.comment === staticT.comment));
-      if (!seen.has(key) && !seen.has(textKey) && !duplicate) {
-        seen.add(key);
-        seen.add(textKey);
-        merged.push(staticT as any);
-      }
-    });
-
-    return merged.length > 0 ? merged : (STATIC_TESTIMONIALS as any);
-  }, [testimonials]);
-
-  if (loading) return null;
-
-  return (
-    <section id="testimonials" className="py-8 sm:py-12 md:py-16 bg-brand-dark relative overflow-hidden">
-      <div className="max-w-7xl mx-auto px-4 md:px-6 relative z-10">
-        <div className="flex flex-col md:flex-row justify-between items-center md:items-end mb-6 sm:mb-8 gap-4">
-          <div className={cn("text-center md:text-right", lang === 'en' && "md:text-left")}>
-            <h2 className="text-2xl md:text-4xl font-display font-black mb-3 italic uppercase tracking-tight">
-              {t.testimonials.title} <span className="text-brand-red">{t.testimonials.titleAccent}</span>
-            </h2>
-            <div className={cn("w-20 md:w-24 h-1.5 bg-brand-red mx-auto md:mx-0 rounded-full", lang === 'en' && "md:mr-0 md:ml-auto")} />
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => scroll(lang === 'ar' ? 'right' : 'left')}
-              className="w-10 h-10 rounded-xl bg-white/5 border border-white/10 flex items-center justify-center text-white hover:bg-brand-red hover:border-brand-red transition-all cursor-pointer shadow-md"
-              aria-label="Previous testimonials"
-            >
-              <ChevronRight className="w-5 h-5" />
-            </button>
-            <button
-              onClick={() => scroll(lang === 'ar' ? 'left' : 'right')}
-              className="w-10 h-10 rounded-xl bg-white/5 border border-white/10 flex items-center justify-center text-white hover:bg-brand-red hover:border-brand-red transition-all cursor-pointer shadow-md"
-              aria-label="Next testimonials"
-            >
-              <ChevronLeft className="w-5 h-5" />
-            </button>
-          </div>
-        </div>
-
-        <div 
-          ref={scrollRef}
-          onMouseDown={handleMouseDown}
-          onMouseLeave={handleMouseLeaveOrUp}
-          onMouseUp={handleMouseLeaveOrUp}
-          onMouseMove={handleMouseMove}
-          className={cn(
-            "flex items-stretch overflow-x-auto gap-3.5 sm:gap-4 md:gap-5 pb-4 no-scrollbar touch-pan-x select-none",
-            isMouseDown ? "cursor-grabbing" : "cursor-grab"
-          )}
-        >
-          {displayData.map((review, idx) => (
-            <div key={review.id || idx} className="w-[260px] sm:w-[280px] md:w-[300px] shrink-0 flex flex-col">
-              <TestimonialCard 
-                name={review.name} 
-                comment={review.comment} 
-                rating={review.rating} 
-                reply={review.reply}
-              />
-            </div>
-          ))}
-        </div>
-
-        <div className="mt-8 sm:mt-10 max-w-xl mx-auto w-full px-2 sm:px-0 box-border">
-          <AddTestimonialForm />
-        </div>
-      </div>
-    </section>
-  );
-};
-
-const AddTestimonialForm = () => {
-  const [isOpen, setIsOpen] = useState(false);
-  const [rating, setRating] = useState(5);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isSuccess, setIsSuccess] = useState(false);
-  const { t, lang } = useLanguage();
-  const { customer, openAuthModal } = useCustomer();
-  const { register, handleSubmit, reset, setValue, formState: { errors } } = useForm<{ name: string, comment: string }>();
-
-  // If customer is logged in, auto-fill their name
-  useEffect(() => {
-    if (customer?.name) {
-      setValue('name', customer.name);
-    }
-  }, [customer, setValue]);
-
-  const onSubmit = async (data: { name: string, comment: string }) => {
-    setIsSubmitting(true);
-    try {
-      await addDoc(collection(db, 'testimonials'), {
-        name: data.name.trim(),
-        comment: data.comment.trim(),
-        rating: rating,
-        createdAt: serverTimestamp(),
-        customerId: customer?.id || null
-      });
-
-      // Notify Telegram Bot Admin
-      let reviewNotified = false;
-      try {
-        const reviewRes = await fetch('/api/notify-review', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            name: data.name.trim(),
-            rating: rating,
-            comment: data.comment.trim()
-          })
-        });
-        if (reviewRes.ok) {
-          const resJson = await reviewRes.json();
-          if (resJson && resJson.ok && resJson.result && resJson.result.ok) {
-            reviewNotified = true;
-          }
-        }
-      } catch (err) {
-        console.warn('Review notification API error:', err);
-      }
-
-      if (!reviewNotified) {
-        const stars = '⭐'.repeat(Math.min(5, Math.max(1, rating || 5)));
-        const tgReviewText = `🌟 <b>تقييم ورأي جديد في DR.FIX</b>\n` +
-          `━━━━━━━━━━━━━━━━━━\n` +
-          `👤 <b>العميل:</b> ${data.name.trim()} ${customer?.phone ? `(${customer.phone})` : ''}\n` +
-          `⭐ <b>التقييم:</b> ${stars} (${rating}/5)\n` +
-          `💬 <b>التعليق:</b> ${data.comment.trim()}\n` +
-          `⏱️ <b>الوقت:</b> ${new Date().toLocaleString('ar-SA')}\n` +
-          `━━━━━━━━━━━━━━━━━━`;
-        sendTelegramNotification(tgReviewText);
-      }
-
-      setIsSuccess(true);
-      reset();
-      setRating(5);
-      if (customer?.name) {
-        setValue('name', customer.name);
-      }
-      setTimeout(() => {
-        setIsSuccess(false);
-        setIsOpen(false);
-      }, 3500);
-    } catch (error) {
-      console.error("Error adding testimonial:", error);
-      handleFirestoreError(error, OperationType.CREATE, 'testimonials');
-      alert(lang === 'ar' ? "حدث خطأ أثناء إضافة التعليق. يرجى المحاولة مرة أخرى." : "An error occurred while submitting. Please try again.");
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  if (!isOpen) {
-    return (
-      <div className="flex justify-center">
-        <button
-          type="button"
-          onClick={() => setIsOpen(true)}
-          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white/5 border border-white/10 hover:border-brand-red/40 hover:bg-white/[0.08] text-white font-bold text-xs sm:text-sm transition-all shadow-md group cursor-pointer"
-        >
-          <Sparkles className="w-4 h-4 text-brand-red group-hover:scale-110 transition-transform" />
-          <span>{lang === 'ar' ? 'شاركنا رأيك وتجربتك مع DR.FIX' : 'Share Your DR.FIX Experience'}</span>
-        </button>
-      </div>
-    );
-  }
-
-  // If customer is not logged in, prompt them gracefully to sign in
-  if (!customer) {
-    return (
-      <div className="w-full max-w-full glass-card p-5 sm:p-6 border-brand-red/20 text-center rounded-2xl shadow-xl overflow-hidden box-border relative">
-        <button
-          type="button"
-          onClick={() => setIsOpen(false)}
-          className="absolute top-3 left-3 w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center text-gray-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-          title={lang === 'ar' ? 'إغلاق' : 'Close'}
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
-        <div className="w-10 h-10 bg-brand-red/10 border border-brand-red/30 rounded-xl flex items-center justify-center mx-auto mb-3 text-brand-red shadow-lg shadow-brand-red/10">
-          <Sparkles className="w-5 h-5" />
-        </div>
-        <h3 className="text-base sm:text-lg font-display font-black mb-1.5 italic text-white">
-          {t.testimonials.loginPromptTitle || (lang === 'ar' ? 'أضف رأيك وتجربتك في DR.FIX' : 'Share Your DR.FIX Experience')}
-        </h3>
-        <p className="text-gray-300 text-xs max-w-md mx-auto mb-4 leading-relaxed">
-          {t.testimonials.loginPromptDesc || (lang === 'ar' 
-            ? 'نعتز بآراء وتجارب عملائنا الكرام. لإضافة تعليقك وتوثيقه باسمك في المنصة، يُرجى تسجيل الدخول أولاً.'
-            : 'We cherish our customers authentic feedback. To leave your review and verify your identity, please sign in first.')}
-        </p>
-        <button
-          type="button"
-          onClick={() => openAuthModal('login')}
-          className="w-full sm:w-auto px-5 py-2.5 bg-brand-red text-white font-bold rounded-xl flex items-center justify-center gap-2 hover:bg-red-700 transition-all shadow-lg shadow-brand-red/25 cursor-pointer mx-auto text-xs sm:text-sm"
-        >
-          <UserCheck className="w-4 h-4" />
-          <span>{t.testimonials.loginButton || (lang === 'ar' ? 'تسجيل الدخول لإضافة رأيك' : 'Sign in to Leave a Review')}</span>
-        </button>
-      </div>
-    );
-  }
-
-  return (
-    <div className="w-full max-w-full glass-card p-4 sm:p-6 border-brand-red/20 rounded-2xl shadow-2xl box-border overflow-hidden relative">
-      <div className="flex items-center justify-between pb-3 mb-4 border-b border-white/5">
-        <div className="text-start">
-          <h3 className="text-base sm:text-lg font-display font-black italic text-white">
-            {t.testimonials.addTitle} <span className="text-brand-red">{t.testimonials.addTitleAccent}</span>
-          </h3>
-          <div className="inline-flex items-center gap-1.5 text-xs text-gray-400 font-medium mt-0.5">
-            <CheckCircle2 className="w-3 h-3 text-brand-red" />
-            <span>{customer.name} ({t.testimonials.verifiedCustomer || (lang === 'ar' ? 'عميل موثق' : 'Verified')})</span>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={() => setIsOpen(false)}
-          className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center text-gray-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-          title={lang === 'ar' ? 'إغلاق' : 'Close'}
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
-      </div>
-      
-      {isSuccess ? (
-        <motion.div 
-          initial={{ opacity: 0, scale: 0.95 }}
-          animate={{ opacity: 1, scale: 1 }}
-          className="text-center py-6"
-        >
-          <div className="w-12 h-12 bg-brand-red/15 border border-brand-red/30 rounded-full flex items-center justify-center mx-auto mb-3">
-            <CheckCircle2 className="w-6 h-6 text-brand-red" />
-          </div>
-          <p className="text-base font-bold text-white">{t.testimonials.thankYou}</p>
-          <p className="text-gray-400 text-xs mt-1">{t.testimonials.successMessage}</p>
-        </motion.div>
-      ) : (
-        <form onSubmit={handleSubmit(onSubmit)} className="space-y-4 w-full max-w-full box-border">
-          <div className="flex justify-center gap-1.5 mb-1">
-            {[1, 2, 3, 4, 5].map((star) => (
-              <button
-                key={star}
-                type="button"
-                onClick={() => setRating(star)}
-                className="focus:outline-none transition-transform hover:scale-110 p-0.5 cursor-pointer"
-                aria-label={`Rating ${star} stars`}
-              >
-                <Star 
-                  className={cn(
-                    "w-6 h-6 sm:w-7 sm:h-7", 
-                    star <= rating ? "text-brand-red fill-brand-red" : "text-gray-600"
-                  )} 
-                />
-              </button>
-            ))}
-          </div>
-
-          <div className="space-y-1 w-full">
-            <input 
-              {...register('name', { required: true })}
-              placeholder={t.testimonials.namePlaceholder}
-              defaultValue={customer.name}
-              className="w-full bg-white/5 border border-white/10 rounded-xl px-3.5 py-2.5 focus:border-brand-red focus:outline-none transition-all text-xs sm:text-sm text-white box-border"
-            />
-            {errors.name && <span className="text-brand-red text-[11px]">{t.testimonials.nameError}</span>}
-          </div>
-
-          <div className="space-y-1 w-full">
-            <textarea 
-              {...register('comment', { required: true })}
-              rows={3}
-              placeholder={t.testimonials.commentPlaceholder}
-              className="w-full bg-white/5 border border-white/10 rounded-xl px-3.5 py-2.5 focus:border-brand-red focus:outline-none transition-all resize-none text-xs sm:text-sm text-white box-border leading-relaxed"
-            />
-            {errors.comment && <span className="text-brand-red text-[11px]">{t.testimonials.commentError}</span>}
-          </div>
-
-          <div className="flex items-center gap-2 pt-1">
-            <button 
-              type="submit"
-              disabled={isSubmitting}
-              className="flex-1 py-2.5 bg-brand-red text-white font-bold rounded-xl flex items-center justify-center gap-2 hover:bg-red-700 transition-colors disabled:opacity-50 cursor-pointer shadow-md shadow-brand-red/20 box-border text-xs sm:text-sm"
-            >
-              {isSubmitting ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <>
-                  <Send className={cn("w-3.5 h-3.5", lang === 'ar' ? "" : "rotate-180")} />
-                  <span>{t.testimonials.submitReview}</span>
-                </>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setIsOpen(false)}
-              className="px-4 py-2.5 bg-white/5 hover:bg-white/10 text-gray-300 rounded-xl text-xs font-bold transition-colors cursor-pointer"
-            >
-              {lang === 'ar' ? 'إلغاء' : 'Cancel'}
-            </button>
-          </div>
-        </form>
-      )}
-    </div>
   );
 };
 
@@ -3888,10 +3101,10 @@ const Footer = React.memo(({ settings, isAdmin, visitorCount }: { settings: AppS
               type="button"
               onClick={() => setLegalModalState({ isOpen: true, tab: 'terms' })}
               className="text-gray-400 hover:text-brand-red transition-colors underline-offset-4 hover:underline cursor-pointer flex items-center gap-1.5"
-              title="شروط وأحكام الخدمة والضمان"
+              title="شروط وأحكام الخدمة"
             >
               <FileText className="w-3.5 h-3.5 text-brand-red" />
-              <span>{lang === 'ar' ? 'شروط الخدمة والضمان' : 'Terms of Service'}</span>
+              <span>{lang === 'ar' ? 'شروط الخدمة' : 'Terms of Service'}</span>
             </button>
           )}
         </div>
@@ -4724,7 +3937,7 @@ function MainContent() {
               {(settings.showGallery !== false) && <Gallery settings={settings} />}
               <Process />
               <BookingCtaSection lang={lang} whatsapp={settings.whatsapp} />
-              {(settings.showTestimonials !== false) && <Testimonials />}
+              {(settings.showTestimonials !== false) && <ElfsightReviews settings={settings} lang={lang} />}
               <FAQ />
             </>
           } />
@@ -4889,11 +4102,38 @@ class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundarySta
 }
 
 export default function App() {
+  const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
+
+  useEffect(() => {
+    const handleQuotaExceeded = () => setGmpQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', handleQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', handleQuotaExceeded);
+  }, []);
+
   return (
     <ErrorBoundary>
       <HelmetProvider>
         <Router>
-      <ScrollManager />
+          {gmpQuotaExceeded && (
+            <div
+              className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm"
+              dir="ltr"
+            >
+              <span>
+                Google Maps Platform quota reached. If you are the app owner, visit{' '}
+                <a
+                  href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline font-semibold text-amber-950 hover:text-amber-800"
+                >
+                  maps developer site
+                </a>{' '}
+                for instructions to update your account.
+              </span>
+            </div>
+          )}
+          <ScrollManager />
           <LanguageProvider>
             <CustomerProvider>
               <MainContent />

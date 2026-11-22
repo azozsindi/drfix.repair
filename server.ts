@@ -8,6 +8,8 @@ import accountingHandler from './api/accounting';
 import notifyHandler from './api/notify';
 import uploadHandler from './api/upload';
 import portalHandler from './api/portal';
+import googleReviewsHandler from './api/google-reviews';
+import gbpReviewsHandler from './api/gbp-reviews';
 
 async function startServer() {
   const app = express();
@@ -93,6 +95,16 @@ async function startServer() {
     '/api/upload*'
   ], async (req, res) => {
     await uploadHandler(req, res);
+  });
+
+  // Google Maps Platform Places API (New) Reviews & Place Lookup Proxy
+  app.all('/api/google-reviews*', async (req, res) => {
+    await googleReviewsHandler(req, res);
+  });
+
+  // Google Business Profile API v4 Paginated Reviews & OAuth Connection Proxy
+  app.all('/api/gbp-reviews*', async (req, res) => {
+    await gbpReviewsHandler(req, res);
   });
 
   // Explicitly block any direct static access to accounting_private if ever referenced
