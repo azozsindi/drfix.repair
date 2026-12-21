@@ -24,11 +24,13 @@ import { useScrollLock } from '../lib/scrollLock';
 interface CustomerVisualReportProps {
   record: MaintenanceRecord;
   className?: string;
+  isDarkMode?: boolean;
 }
 
 export const CustomerVisualReport: React.FC<CustomerVisualReportProps> = ({
   record,
-  className = ''
+  className = '',
+  isDarkMode = true
 }) => {
   const [isOpen, setIsOpen] = useState(true);
   const [lightboxMedia, setLightboxMedia] = useState<{ 
@@ -81,31 +83,35 @@ export const CustomerVisualReport: React.FC<CustomerVisualReportProps> = ({
   };
 
   return (
-    <div className={`mt-4 pt-4 border-t border-white/10 ${className}`}>
+    <div className={`mt-4 pt-4 border-t ${isDarkMode ? 'border-white/10' : 'border-gray-200'} ${className}`}>
       {/* Header Accordion Bar */}
       <button
         type="button"
         onClick={() => setIsOpen(!isOpen)}
-        className="w-full flex items-center justify-between p-3 rounded-2xl bg-gradient-to-r from-brand-red/15 via-white/5 to-white/5 border border-brand-red/25 hover:border-brand-red/40 transition-all text-right cursor-pointer"
+        className={`w-full flex items-center justify-between p-3 rounded-2xl border transition-all text-right cursor-pointer ${
+          isDarkMode
+            ? 'bg-gradient-to-r from-brand-red/15 via-white/5 to-white/5 border-brand-red/25 hover:border-brand-red/40'
+            : 'bg-red-50/70 border-red-200 hover:border-brand-red/50'
+        }`}
       >
         <div className="flex items-center gap-2.5">
           <div className="w-8 h-8 rounded-xl bg-brand-red/20 border border-brand-red/30 flex items-center justify-center text-brand-red shrink-0">
             {hasVideos ? <Film className="w-4 h-4" /> : <Camera className="w-4 h-4" />}
           </div>
           <div>
-            <div className="text-xs font-bold text-white flex items-center gap-1.5">
+            <div className={`text-xs font-bold flex items-center gap-1.5 ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>
               <span>تقرير الصيانة المصور والفيديو الميداني</span>
               <span className="text-[10px] font-mono px-1.5 py-0.2 rounded-full bg-brand-red text-white">
                 {customerVisiblePhotos.length} {hasVideos ? 'عناصر وفيديو' : 'صور'}
               </span>
             </div>
-            <p className="text-[10px] text-gray-400 mt-0.5">
+            <p className={`text-[10px] mt-0.5 ${isDarkMode ? 'text-gray-400' : 'text-gray-600'}`}>
               توثيق شفاف بالفيديو والصور لكل خطوة وقطعة غيار تم فحصها أو استبدالها
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 text-gray-400">
+        <div className={`flex items-center gap-2 ${isDarkMode ? 'text-gray-400' : 'text-gray-600'}`}>
           <span className="text-[11px] font-bold text-brand-red hidden sm:inline">
             {isOpen ? 'إخفاء التفاصيل' : 'عرض التقرير والصور'}
           </span>
@@ -123,26 +129,26 @@ export const CustomerVisualReport: React.FC<CustomerVisualReportProps> = ({
             className="overflow-hidden space-y-4 pt-4"
           >
             {/* Progress Bar */}
-            <div className="bg-black/30 p-3.5 rounded-2xl border border-white/5 space-y-2">
+            <div className={`p-3.5 rounded-2xl border space-y-2 ${isDarkMode ? 'bg-black/30 border-white/5' : 'bg-gray-50 border-gray-200'}`}>
               <div className="flex items-center justify-between text-xs font-bold">
-                <span className="text-gray-300">مرحلة التنفيذ الحالية:</span>
-                <span className="text-emerald-400">
+                <span className={isDarkMode ? 'text-gray-300' : 'text-gray-700'}>مرحلة التنفيذ الحالية:</span>
+                <span className={isDarkMode ? 'text-emerald-400' : 'text-emerald-700'}>
                   {record.status === 'completed' ? 'تم اكتمال الصيانة بنجاح 🏁' :
                    record.status === 'in-progress' ? 'جاري العمل والصيانة 🔧' :
                    record.status === 'on_the_way' ? 'الفني في الطريق إليك 🚗' :
                    'تم اعتماد الحجز وجاري التجهيز ✅'}
                 </span>
               </div>
-              <div className="w-full h-2 rounded-full bg-white/10 overflow-hidden">
+              <div className={`w-full h-2 rounded-full overflow-hidden ${isDarkMode ? 'bg-white/10' : 'bg-gray-200'}`}>
                 <div 
                   className="h-full bg-gradient-to-r from-brand-red to-emerald-500 transition-all duration-500 rounded-full"
                   style={{ width: `${getProgressPercent()}%` }}
                 />
               </div>
               {record.assignedStaffName && (
-                <div className="text-[11px] text-gray-400 flex items-center gap-1 pt-1">
+                <div className={`text-[11px] flex items-center gap-1 pt-1 ${isDarkMode ? 'text-gray-400' : 'text-gray-600'}`}>
                   <Wrench className="w-3 h-3 text-brand-red" />
-                  <span>الفني المعتمد والمشرف: <b className="text-gray-200">{record.assignedStaffName}</b></span>
+                  <span>الفني المعتمد والمشرف: <b className={isDarkMode ? 'text-gray-200' : 'text-gray-900'}>{record.assignedStaffName}</b></span>
                 </div>
               )}
             </div>
@@ -150,7 +156,7 @@ export const CustomerVisualReport: React.FC<CustomerVisualReportProps> = ({
             {/* Photos & Videos Gallery */}
             {customerVisiblePhotos.length > 0 && (
               <div className="space-y-2">
-                <div className="text-xs font-bold text-gray-300 flex items-center justify-between">
+                <div className={`text-xs font-bold flex items-center justify-between ${isDarkMode ? 'text-gray-300' : 'text-gray-800'}`}>
                   <span className="flex items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5 text-brand-red" />
                     <span>توثيق الفحص والصيانة الميدانية (صور وفيديو):</span>
@@ -221,29 +227,29 @@ export const CustomerVisualReport: React.FC<CustomerVisualReportProps> = ({
             {/* Steps Timeline Details */}
             {visibleSteps.length > 0 && (
               <div className="space-y-2 pt-1">
-                <div className="text-xs font-bold text-gray-300">سجل الخطوات والملاحظات:</div>
+                <div className={`text-xs font-bold ${isDarkMode ? 'text-gray-300' : 'text-gray-800'}`}>سجل الخطوات والملاحظات:</div>
                 <div className="space-y-2">
                   {visibleSteps.map((step, idx) => {
                     const stepTime = step.recordedAt ? new Date(step.recordedAt).toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }) : '';
                     return (
-                      <div key={step.id || idx} className="bg-white/5 p-3 rounded-xl border border-white/5 space-y-1.5 text-xs">
-                        <div className="flex items-center justify-between font-bold text-white">
+                      <div key={step.id || idx} className={`p-3 rounded-xl border space-y-1.5 text-xs ${isDarkMode ? 'bg-white/5 border-white/5' : 'bg-gray-50 border-gray-200'}`}>
+                        <div className={`flex items-center justify-between font-bold ${isDarkMode ? 'text-white' : 'text-gray-900'}`}>
                           <span className="flex items-center gap-1.5">
                             {step.photos?.some(p => p.mediaType === 'video' || p.videoUrl) ? (
                               <Film className="w-3.5 h-3.5 text-brand-red shrink-0" />
                             ) : null}
                             <span>{step.title}</span>
                           </span>
-                          <span className="text-[10px] text-gray-400 font-normal font-mono">{stepTime}</span>
+                          <span className={`text-[10px] font-normal font-mono ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>{stepTime}</span>
                         </div>
                         {step.estimatedArrival && (
-                          <div className="text-[11px] text-indigo-300 font-semibold flex items-center gap-1 bg-indigo-500/10 px-2.5 py-1 rounded-lg border border-indigo-500/20">
+                          <div className={`text-[11px] font-semibold flex items-center gap-1 px-2.5 py-1 rounded-lg border ${isDarkMode ? 'text-indigo-300 bg-indigo-500/10 border-indigo-500/20' : 'text-indigo-800 bg-indigo-50 border-indigo-200'}`}>
                             <span>⏱️ المدة المتوقعة للوصول:</span>
                             <span>{step.estimatedArrival}</span>
                           </div>
                         )}
                         {step.note && (
-                          <p className="text-[11px] text-gray-300 leading-relaxed pt-0.5 whitespace-pre-line">
+                          <p className={`text-[11px] leading-relaxed pt-0.5 whitespace-pre-line ${isDarkMode ? 'text-gray-300' : 'text-gray-700'}`}>
                             {step.note}
                           </p>
                         )}

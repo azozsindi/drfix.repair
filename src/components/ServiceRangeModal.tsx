@@ -393,81 +393,73 @@ export const ServiceRangeModal: React.FC<ServiceRangeModalProps> = ({
               </div>
             </div>
 
-            {/* SVG Visual Map Canvas with Concentric Radar Circles & Key Landmarks */}
-            <div className="relative w-full h-72 sm:h-80 bg-[#08080c] rounded-2xl border border-white/10 overflow-hidden flex items-center justify-center p-2">
+            {/* SVG Visual Map Canvas with Enlarged Non-Overlapping Radar & Labels */}
+            <div className="relative w-full min-h-[300px] sm:min-h-[360px] bg-[#08080c] rounded-2xl border border-white/10 overflow-hidden flex flex-col items-center justify-center p-2 sm:p-3">
               {/* Grid Background */}
-              <div className="absolute inset-0 bg-[radial-gradient(#ffffff0a_1px,transparent_1px)] [background-size:16px_16px]" />
+              <div className="absolute inset-0 bg-[radial-gradient(#ffffff0a_1px,transparent_1px)] [background-size:18px_18px]" />
               
               {/* SVG Drawing */}
-              <svg className="w-full h-full" viewBox="0 0 500 320">
+              <svg className="w-full h-[290px] sm:h-[340px]" viewBox="0 0 640 400" role="img" aria-label="خريطة نطاق تغطية جدة">
                 {/* Coastline (Red Sea on the Left) */}
                 <path 
-                  d="M 120,0 Q 140,80 130,160 T 150,320 L 0,320 L 0,0 Z" 
+                  d="M 115,0 Q 135,100 125,200 T 145,400 L 0,400 L 0,0 Z" 
                   fill="#0c1b2b" 
                   stroke="#1e3a5f" 
-                  strokeWidth="1.5"
+                  strokeWidth="2"
                 />
-                <text x="35" y="160" fill="#3b82f6" fontSize="11" fontWeight="bold" opacity="0.6">البحر الأحمر</text>
+                <text x="58" y="205" fill="#60a5fa" fontSize="14" fontWeight="bold" textAnchor="middle" opacity="0.8">البحر الأحمر</text>
 
-                {/* Concentric Coverage Radar Circles Centered on Workshop Base (x: 270, y: 160) */}
-                {/* Outer Out of Bounds Zone (45+ km) */}
-                <circle cx="270" cy="160" r="140" fill="none" stroke="#ef4444" strokeWidth="1.5" strokeDasharray="4 4" opacity="0.4" />
-                <text x="390" y="45" fill="#ef4444" fontSize="10" fontWeight="bold">حدود الرفض الأقصى (50 كم)</text>
-
+                {/* Concentric Coverage Radar Circles Centered on Workshop Base (x: 335, y: 200) */}
+                {/* Outer Out-of-Bounds Boundary (50 km) */}
+                <circle cx="335" cy="200" r="172" fill="none" stroke="#ef4444" strokeWidth="1.5" strokeDasharray="6 5" opacity="0.55" />
                 {/* Remote Zone (35 - 50 km) */}
-                <circle cx="270" cy="160" r="115" fill="rgba(220, 38, 38, 0.08)" stroke="#DC2626" strokeWidth="1.5" strokeDasharray="3 3" />
-                <text x="375" y="100" fill="#DC2626" fontSize="9" fontWeight="bold">النطاق البعيد (+65 ر.س)</text>
-
+                <circle cx="335" cy="200" r="142" fill="rgba(220, 38, 38, 0.08)" stroke="#DC2626" strokeWidth="1.8" strokeDasharray="4 4" />
                 {/* Extended Zone (20 - 35 km) */}
-                <circle cx="270" cy="160" r="80" fill="rgba(59, 130, 246, 0.12)" stroke="#3b82f6" strokeWidth="1.5" />
-                <text x="330" y="125" fill="#3b82f6" fontSize="9" fontWeight="bold">النطاق الممتد (+35 ر.س)</text>
-
+                <circle cx="335" cy="200" r="100" fill="rgba(59, 130, 246, 0.12)" stroke="#3b82f6" strokeWidth="2" />
                 {/* Standard Central Zone (0 - 20 km) */}
-                <circle cx="270" cy="160" r="45" fill="rgba(16, 185, 129, 0.2)" stroke="#10b981" strokeWidth="2" />
-                <text x="245" y="130" fill="#10b981" fontSize="9" fontWeight="bold">النطاق الأساسي (0 ر.س)</text>
+                <circle cx="335" cy="200" r="56" fill="rgba(16, 185, 129, 0.22)" stroke="#10b981" strokeWidth="2.2" />
 
                 {/* Central Base Marker */}
-                <circle cx="270" cy="160" r="6" fill="#ef4444" />
-                <circle cx="270" cy="160" r="12" fill="none" stroke="#ef4444" strokeWidth="2" opacity="0.8">
-                  <animate attributeName="r" values="6;16;6" dur="2s" repeatCount="indefinite" />
+                <circle cx="335" cy="200" r="7" fill="#ef4444" />
+                <circle cx="335" cy="200" r="14" fill="none" stroke="#ef4444" strokeWidth="2" opacity="0.8">
+                  <animate attributeName="r" values="7;19;7" dur="2s" repeatCount="indefinite" />
                   <animate attributeName="opacity" values="0.8;0;0.8" dur="2s" repeatCount="indefinite" />
                 </circle>
-                <text x="270" y="182" fill="#ffffff" fontSize="10" fontWeight="black" textAnchor="middle">ورشة DR.FIX</text>
+                <rect x="275" y="214" width="120" height="24" rx="8" fill="#0f0f12" fillOpacity="0.92" stroke="#10b981" strokeWidth="1" />
+                <text x="335" y="230" fill="#ffffff" fontSize="12" fontWeight="bold" textAnchor="middle">وسط جدة • DR.FIX</text>
 
-                {/* Landmark Pins / District Labels */}
-                {/* North: Obhur & Dahaban */}
-                <circle cx="230" cy="60" r="3.5" fill="#3b82f6" />
-                <text x="230" y="52" fill="#93c5fd" fontSize="9" textAnchor="middle">أبحر الشمالية</text>
+                {/* North Landmark: Dhahban (Remote) */}
+                <circle cx="335" cy="58" r="5" fill="#DC2626" />
+                <rect x="270" y="26" width="130" height="24" rx="8" fill="#0f0f12" fillOpacity="0.9" stroke="#DC2626" strokeWidth="1" />
+                <text x="335" y="42" fill="#fca5a5" fontSize="12" fontWeight="bold" textAnchor="middle">ذهبان (+65 ر.س)</text>
 
-                <circle cx="280" cy="30" r="3.5" fill="#DC2626" />
-                <text x="280" y="22" fill="#fcd34d" fontSize="9" textAnchor="middle">ذهبان</text>
+                {/* North-West Landmark: Obhur (Extended) */}
+                <circle cx="255" cy="115" r="5" fill="#3b82f6" />
+                <rect x="148" y="84" width="112" height="24" rx="8" fill="#0f0f12" fillOpacity="0.9" stroke="#3b82f6" strokeWidth="1" />
+                <text x="204" y="100" fill="#93c5fd" fontSize="12" fontWeight="bold" textAnchor="middle">أبحر (+35 ر.س)</text>
 
-                {/* Northeast: Hamdaniyah */}
-                <circle cx="330" cy="85" r="3.5" fill="#3b82f6" />
-                <text x="330" y="77" fill="#93c5fd" fontSize="9" textAnchor="middle">الحمدانية</text>
+                {/* North-East Landmark: Hamdaniyah (Extended) */}
+                <circle cx="425" cy="120" r="5" fill="#3b82f6" />
+                <rect x="436" y="104" width="124" height="24" rx="8" fill="#0f0f12" fillOpacity="0.9" stroke="#3b82f6" strokeWidth="1" />
+                <text x="498" y="120" fill="#93c5fd" fontSize="12" fontWeight="bold" textAnchor="middle">الحمدانية (+35 ر.س)</text>
 
-                {/* Central: Rawdah, Salamah, Zahra */}
-                <circle cx="220" cy="145" r="3.5" fill="#10b981" />
-                <text x="220" y="137" fill="#a7f3d0" fontSize="9" textAnchor="middle">الروضة / السلامة</text>
+                {/* Central Ring Label */}
+                <rect x="278" y="154" width="114" height="22" rx="7" fill="#064e3b" fillOpacity="0.88" stroke="#10b981" strokeWidth="1" />
+                <text x="335" y="169" fill="#a7f3d0" fontSize="11.5" fontWeight="bold" textAnchor="middle">أساسي • 0 ر.س</text>
 
-                <circle cx="290" cy="135" r="3.5" fill="#10b981" />
-                <text x="290" y="127" fill="#a7f3d0" fontSize="9" textAnchor="middle">الصفا / المروة</text>
+                {/* South Landmark: Khumrah (Remote) */}
+                <circle cx="335" cy="340" r="5" fill="#DC2626" />
+                <rect x="270" y="352" width="130" height="24" rx="8" fill="#0f0f12" fillOpacity="0.9" stroke="#DC2626" strokeWidth="1" />
+                <text x="335" y="368" fill="#fca5a5" fontSize="12" fontWeight="bold" textAnchor="middle">الخمرة (+65 ر.س)</text>
 
-                {/* South: Balad & Khumrah */}
-                <circle cx="250" cy="225" r="3.5" fill="#3b82f6" />
-                <text x="250" y="240" fill="#93c5fd" fontSize="9" textAnchor="middle">البلد / الجامعة</text>
-
-                <circle cx="270" cy="275" r="3.5" fill="#DC2626" />
-                <text x="270" y="290" fill="#fcd34d" fontSize="9" textAnchor="middle">الخمرة</text>
-
-                {/* Out of bounds marker */}
-                <circle cx="430" cy="220" r="3.5" fill="#ef4444" />
-                <text x="430" y="235" fill="#fca5a5" fontSize="9" textAnchor="middle">خارج النطاق (مكة/بحرة)</text>
+                {/* East Out-of-Bounds Marker */}
+                <circle cx="535" cy="258" r="5" fill="#ef4444" />
+                <rect x="478" y="270" width="144" height="24" rx="8" fill="#1f0a0a" fillOpacity="0.92" stroke="#ef4444" strokeWidth="1" />
+                <text x="550" y="286" fill="#fca5a5" fontSize="11.5" fontWeight="bold" textAnchor="middle">خارج النطاق (مكة/بحرة)</text>
               </svg>
 
-              {/* Floating Quick Action */}
-              <div className="absolute bottom-3 right-3 bg-black/80 backdrop-blur-md px-3 py-1.5 rounded-xl border border-white/10 text-[11px] text-gray-300">
-                📍 النطاق يغطي جدة من أبحر وذهبان شمالاً إلى الخمرة جنوباً
+              <div className="w-full mt-2 bg-black/70 px-3 py-2 rounded-xl border border-white/10 text-[11px] text-gray-300 text-center">
+                التغطية تشمل أحياء جدة من أبحر وذهبان شمالاً حتى الخمرة جنوباً (حد أقصى 50 كم)
               </div>
             </div>
           </div>

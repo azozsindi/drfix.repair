@@ -229,8 +229,8 @@ export const InteractiveLocationPicker: React.FC<InteractiveLocationPickerProps>
                 ) : (
                   <span>
                     {isAr 
-                      ? 'حدد موقع سيارتك ليصلك الفني المتنقل مباشرة (عبر GPS، أو اختيار الحي، أو الخريطة).' 
-                      : 'Choose your location via GPS, district selector, or interactive map.'}
+                      ? 'حدد موقع سيارتك ليصلك الفني المتنقل مباشرة (عبر GPS، أو اختيار الحي، أو كتابة العنوان يدوياً).' 
+                      : 'Choose your location via GPS, district selector, or manual address.'}
                   </span>
                 )}
               </p>
@@ -258,19 +258,19 @@ export const InteractiveLocationPicker: React.FC<InteractiveLocationPickerProps>
               ) : (
                 <>
                   <Navigation className="w-3.5 h-3.5" />
-                  <span>{isAr ? '📍 موقعي الحالي' : 'My GPS'}</span>
+                  <span>{isAr ? 'موقعي الحالي (GPS)' : 'My GPS'}</span>
                 </>
               )}
             </button>
 
-            {/* Interactive Map Picker Modal Button */}
+            {/* Jeddah District Picker Modal Button */}
             <button
               type="button"
               onClick={() => setIsMapModalOpen(true)}
               className="flex-1 sm:flex-none px-3.5 py-2.5 rounded-xl text-xs font-bold bg-white/10 hover:bg-white/20 text-white border border-white/15 transition-all flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
             >
-              <MapIcon className="w-3.5 h-3.5 text-brand-red" />
-              <span>{isAr ? '🗺️ الخريطة' : 'Map Pin'}</span>
+              <MapPin className="w-3.5 h-3.5 text-brand-red" />
+              <span>{isAr ? 'اختر الحي' : 'Choose District'}</span>
             </button>
 
             {/* Service Range Info Button */}
@@ -307,8 +307,8 @@ export const InteractiveLocationPicker: React.FC<InteractiveLocationPickerProps>
                 <div className="font-bold text-amber-300">{locationError}</div>
                 <div className="text-[11px] text-gray-300 leading-relaxed">
                   {isAr 
-                    ? 'لا تقلق؛ يمكنك إدخال اسم الحي والشارع أدناه أو النقر على زر الخريطة التفاعلية لتحديد الموقع بدقة.' 
-                    : 'No problem! You can enter your district/street below or use the map picker.'}
+                    ? 'لا تقلق؛ يمكنك اختيار الحي من القائمة أو إدخال اسم الحي والشارع يدوياً أدناه.' 
+                    : 'No problem; you can choose a district from the list or enter your street address manually below.'}
                 </div>
               </div>
             </div>
@@ -340,32 +340,32 @@ export const InteractiveLocationPicker: React.FC<InteractiveLocationPickerProps>
       </div>
 
       {/* ========================================================================= */}
-      {/* INTERACTIVE MAP PICKER MODAL (Jeddah Interactive Map - Rendered via Portal) */}
+      {/* JEDDAH DISTRICT & COVERAGE ZONE PICKER MODAL (Clean, No Blank Map Box)    */}
       {/* ========================================================================= */}
       {isMapModalOpen && typeof document !== 'undefined' && createPortal(
         <div
           role="dialog"
           aria-modal="true"
-          aria-label={isAr ? 'حدد موقعك على الخريطة' : 'Pick Location on Map'}
+          aria-label={isAr ? 'اختيار الحي في جدة' : 'Choose District in Jeddah'}
           onClick={(e) => {
             if (e.target === e.currentTarget) setIsMapModalOpen(false);
           }}
           dir={isAr ? 'rtl' : 'ltr'}
           className="fixed inset-0 z-[9999] flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md animate-fadeIn overflow-y-auto overscroll-contain"
         >
-          <div className="bg-neutral-900 border border-brand-red/30 rounded-3xl w-full max-w-2xl max-h-[90dvh] flex flex-col shadow-2xl overflow-hidden my-auto">
+          <div className="bg-neutral-900 border border-brand-red/30 rounded-3xl w-full max-w-2xl max-h-[88dvh] flex flex-col shadow-2xl overflow-hidden my-auto">
             {/* Modal Header */}
-            <div className="p-4 sm:p-5 border-b border-white/10 flex items-center justify-between bg-black/40">
-              <div className="flex items-center gap-2.5 text-right">
-                <div className="w-9 h-9 rounded-xl bg-brand-red/20 border border-brand-red/30 flex items-center justify-center text-brand-red">
+            <div className="p-4 sm:p-5 border-b border-white/10 flex items-center justify-between bg-black/40 shrink-0">
+              <div className="flex items-center gap-2.5 text-start">
+                <div className="w-9 h-9 rounded-xl bg-brand-red/20 border border-brand-red/30 flex items-center justify-center text-brand-red shrink-0">
                   <MapPin className="w-5 h-5" />
                 </div>
                 <div>
                   <h3 className="text-base sm:text-lg font-bold text-white font-display">
-                    {isAr ? 'تحديد موقع السيارة على الخريطة التفاعلية' : 'Pick Location on Map'}
+                    {isAr ? 'اختر الحي في مدينة جدة' : 'Select Your District in Jeddah'}
                   </h3>
                   <p className="text-xs text-gray-400">
-                    {isAr ? 'انقر على الحي المطلوب أو حرّك الدبوس لتثبيت موقعك بدقة' : 'Click a district or move pin'}
+                    {isAr ? 'ابحث باسم الحي أو اختره مباشرة من نطاقات التغطية المعتمدة' : 'Search by district name or select directly by coverage zone'}
                   </p>
                 </div>
               </div>
@@ -373,184 +373,149 @@ export const InteractiveLocationPicker: React.FC<InteractiveLocationPickerProps>
               <button
                 type="button"
                 onClick={() => setIsMapModalOpen(false)}
-                className="w-8 h-8 rounded-full bg-white/5 hover:bg-white/15 text-gray-400 hover:text-white flex items-center justify-center transition-all cursor-pointer"
+                aria-label={isAr ? 'إغلاق' : 'Close'}
+                className="w-8 h-8 rounded-full bg-white/5 hover:bg-white/15 text-gray-400 hover:text-white flex items-center justify-center transition-all cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Modal Search Bar */}
-            <div className="p-3 bg-black/60 border-b border-white/10">
+            {/* Search Bar */}
+            <div className="p-3.5 bg-black/60 border-b border-white/10 shrink-0">
               <div className="relative">
-                <Search className="w-4 h-4 text-gray-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+                <Search className={`w-4 h-4 text-gray-400 absolute top-1/2 -translate-y-1/2 ${isAr ? 'right-3.5' : 'left-3.5'}`} />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={isAr ? 'ابحث عن اسم الحي في جدة (مثال: الروضة، أبحر، الصفا...)' : 'Search district in Jeddah...'}
-                  className="w-full bg-neutral-800/80 border border-white/10 rounded-xl pr-10 pl-4 py-2 text-xs sm:text-sm text-white focus:border-brand-red focus:outline-none transition-all placeholder:text-gray-500 text-right"
+                  placeholder={isAr ? 'ابحث عن اسم الحي (مثال: الروضة، أبحر، الصفا، الحمدانية...)' : 'Search district in Jeddah (e.g. Al Rawdah, Obhur...)'}
+                  className={`w-full bg-neutral-800/90 border border-white/15 rounded-xl py-2.5 text-xs sm:text-sm text-white focus:border-brand-red focus:outline-none transition-all placeholder:text-gray-400 ${
+                    isAr ? 'pr-10 pl-4 text-right' : 'pl-10 pr-4 text-left'
+                  }`}
                 />
               </div>
-
-              {/* Filtered suggestions */}
-              {searchQuery.trim() && (
-                <div className="mt-2 flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
-                  {POPULAR_JEDDAH_DISTRICTS.filter(d => 
-                    d.nameAr.includes(searchQuery) || d.nameEn.toLowerCase().includes(searchQuery.toLowerCase())
-                  ).map(d => (
-                    <button
-                      key={d.id}
-                      type="button"
-                      onClick={() => {
-                        setTempCoords({ latitude: d.lat, longitude: d.lng });
-                        setTempAddress(`جدة - ${d.nameAr}`);
-                        setSearchQuery('');
-                      }}
-                      className="px-2.5 py-1 rounded-lg text-xs bg-brand-red/20 hover:bg-brand-red text-white border border-brand-red/30 transition-all"
-                    >
-                      {d.nameAr}
-                    </button>
-                  ))}
-                </div>
-              )}
             </div>
 
-            {/* Interactive Map Visual Area */}
-            <div className="relative flex-1 min-h-[260px] sm:min-h-[320px] bg-neutral-950 overflow-hidden flex flex-col items-center justify-center">
-              {/* Jeddah City Visual Map Canvas / Grid representation */}
-              <div 
-                className="w-full h-full relative cursor-crosshair select-none overflow-hidden"
-                style={{
-                  backgroundImage: `
-                    radial-gradient(circle at 50% 50%, rgba(220, 38, 38, 0.05) 0%, transparent 80%),
-                    linear-gradient(to right, rgba(255, 255, 255, 0.04) 1px, transparent 1px),
-                    linear-gradient(to bottom, rgba(255, 255, 255, 0.04) 1px, transparent 1px)
-                  `,
-                  backgroundSize: '100% 100%, 30px 30px, 30px 30px'
-                }}
-                onClick={(e) => {
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const xRatio = (e.clientX - rect.left) / rect.width;
-                  const yRatio = (e.clientY - rect.top) / rect.height;
+            {/* Categorized Districts Grid */}
+            <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-5 bg-neutral-950/60">
+              {[
+                {
+                  zoneId: 'central_jeddah' as const,
+                  titleAr: 'النطاق الأساسي — انتقال مجاني (0 ر.س)',
+                  titleEn: 'Central & North Jeddah — Free Dispatch (0 SAR)',
+                  badgeCls: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
+                  dotCls: 'bg-emerald-400'
+                },
+                {
+                  zoneId: 'extended_jeddah' as const,
+                  titleAr: 'النطاق الممتد — رسوم انتقال (+35 ر.س)',
+                  titleEn: 'Extended Jeddah — Travel Fee (+35 SAR)',
+                  badgeCls: 'bg-blue-500/15 text-blue-400 border-blue-500/30',
+                  dotCls: 'bg-blue-400'
+                },
+                {
+                  zoneId: 'remote_jeddah' as const,
+                  titleAr: 'النطاق البعيد — رسوم انتقال (+65 ر.س)',
+                  titleEn: 'Remote Outskirts — Travel Fee (+65 SAR)',
+                  badgeCls: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+                  dotCls: 'bg-amber-400'
+                }
+              ].map((group) => {
+                const q = searchQuery.trim().toLowerCase();
+                const matches = POPULAR_JEDDAH_DISTRICTS.filter(
+                  (d) =>
+                    d.zoneId === group.zoneId &&
+                    (!q || d.nameAr.toLowerCase().includes(q) || d.nameEn.toLowerCase().includes(q))
+                );
+                if (matches.length === 0) return null;
 
-                  // Interpolate around Jeddah Lat (21.30 to 21.85), Lng (39.10 to 39.28)
-                  const newLat = 21.85 - (yRatio * 0.55);
-                  const newLng = 39.10 + (xRatio * 0.18);
-                  setTempCoords({ latitude: Number(newLat.toFixed(4)), longitude: Number(newLng.toFixed(4)) });
-
-                  // Find nearest district
-                  let nearest = POPULAR_JEDDAH_DISTRICTS[0];
-                  let minDistance = 999;
-                  POPULAR_JEDDAH_DISTRICTS.forEach(d => {
-                    const dist = calculateDistanceKm(newLat, newLng, d.lat, d.lng);
-                    if (dist < minDistance) {
-                      minDistance = dist;
-                      nearest = d;
-                    }
-                  });
-                  setTempAddress(`جدة - ${nearest.nameAr}`);
-                }}
-              >
-                {/* Visual Jeddah Coastline & Red Sea Indicator (Left Side) */}
-                <div className="absolute top-0 bottom-0 left-0 w-16 sm:w-24 bg-gradient-to-r from-blue-950/40 to-transparent pointer-events-none flex items-center justify-center">
-                  <span className="text-[10px] text-blue-400/50 uppercase tracking-widest -rotate-90 select-none">
-                    البحر الأحمر • Red Sea
-                  </span>
-                </div>
-
-                {/* Workshop Base Pin (Main Branch) */}
-                <div 
-                  className="absolute p-1.5 rounded-full bg-brand-red/30 border border-brand-red text-white flex items-center justify-center -translate-x-1/2 -translate-y-1/2 shadow-lg pointer-events-none"
-                  style={{ top: '48%', left: '46%' }}
-                  title="ورشة DR.FIX المركزية"
-                >
-                  <span className="w-2.5 h-2.5 rounded-full bg-brand-red animate-ping" />
-                  <span className="absolute -bottom-5 text-[9px] font-bold text-brand-red bg-black/80 px-1.5 py-0.5 rounded whitespace-nowrap">
-                    {isAr ? 'ورشة DR.FIX' : 'DR.FIX HQ'}
-                  </span>
-                </div>
-
-                {/* District Hotspots */}
-                {POPULAR_JEDDAH_DISTRICTS.slice(0, 12).map((d) => {
-                  // Map lat/lng to percentage in container
-                  const topPercent = Math.max(10, Math.min(90, ((21.85 - d.lat) / 0.55) * 100));
-                  const leftPercent = Math.max(15, Math.min(85, ((d.lng - 39.10) / 0.18) * 100));
-                  const isSelected = tempAddress.includes(d.nameAr);
-
-                  return (
-                    <button
-                      key={d.id}
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setTempCoords({ latitude: d.lat, longitude: d.lng });
-                        setTempAddress(`جدة - ${d.nameAr}`);
-                      }}
-                      style={{ top: `${topPercent}%`, left: `${leftPercent}%` }}
-                      className={`absolute -translate-x-1/2 -translate-y-1/2 px-2 py-1 rounded-lg text-[10px] font-bold transition-all flex items-center gap-1 shadow-md cursor-pointer ${
-                        isSelected 
-                          ? 'bg-brand-red text-white scale-110 z-20 shadow-brand-red/40 border border-white/40' 
-                          : 'bg-black/70 hover:bg-neutral-800 text-gray-300 border border-white/10 z-10'
-                      }`}
-                    >
-                      <MapPin className="w-2.5 h-2.5 text-brand-red shrink-0" />
-                      <span>{d.nameAr.replace('حي ', '')}</span>
-                    </button>
-                  );
-                })}
-
-                {/* Selected Active Pin Marker */}
-                <div 
-                  className="absolute -translate-x-1/2 -translate-y-full z-30 pointer-events-none flex flex-col items-center transition-all duration-200"
-                  style={{ 
-                    top: `${Math.max(15, Math.min(85, ((21.85 - tempCoords.latitude) / 0.55) * 100))}%`, 
-                    left: `${Math.max(20, Math.min(85, ((tempCoords.longitude - 39.10) / 0.18) * 100))}%` 
-                  }}
-                >
-                  <div className="bg-emerald-500 text-white text-[11px] font-black px-2 py-0.5 rounded-md shadow-lg flex items-center gap-1 whitespace-nowrap mb-1">
-                    <CheckCircle2 className="w-3 h-3" />
-                    <span>{isAr ? 'موقع سيارتك' : 'Car Location'}</span>
+                return (
+                  <div key={group.zoneId} className="space-y-2.5">
+                    <div className="flex items-center gap-2">
+                      <span className={`w-2 h-2 rounded-full ${group.dotCls}`} />
+                      <span className={`text-xs font-bold px-2.5 py-0.5 rounded-lg border ${group.badgeCls}`}>
+                        {isAr ? group.titleAr : group.titleEn}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {matches.map((d) => {
+                        const label = isAr ? `جدة - ${d.nameAr}` : `Jeddah - ${d.nameEn}`;
+                        const isSelected = tempAddress === label || tempAddress.includes(d.nameAr) || tempAddress.includes(d.nameEn);
+                        return (
+                          <button
+                            key={d.id}
+                            type="button"
+                            onClick={() => {
+                              setTempCoords({ latitude: d.lat, longitude: d.lng });
+                              setTempAddress(label);
+                            }}
+                            className={`px-3 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center justify-between gap-2 cursor-pointer border text-start ${
+                              isSelected
+                                ? 'bg-brand-red text-white border-brand-red shadow-md shadow-brand-red/30'
+                                : 'bg-white/[0.04] hover:bg-white/10 text-gray-200 border-white/10'
+                            }`}
+                          >
+                            <span className="truncate">{isAr ? d.nameAr : d.nameEn}</span>
+                            {isSelected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <div className="w-7 h-7 rounded-full bg-emerald-500 border-2 border-white flex items-center justify-center text-white shadow-xl shadow-emerald-500/50">
-                    <MapPin className="w-4 h-4 fill-white" />
+                );
+              })}
+
+              {searchQuery.trim() &&
+                POPULAR_JEDDAH_DISTRICTS.filter(
+                  (d) =>
+                    d.nameAr.toLowerCase().includes(searchQuery.trim().toLowerCase()) ||
+                    d.nameEn.toLowerCase().includes(searchQuery.trim().toLowerCase())
+                ).length === 0 && (
+                  <div className="p-5 rounded-2xl bg-white/5 border border-white/10 text-center space-y-2">
+                    <p className="text-xs font-bold text-gray-300">
+                      {isAr ? 'لم يتم العثور على هذا الحي ضمن القائمة المختصرة.' : 'District not found in quick list.'}
+                    </p>
+                    <p className="text-[11px] text-gray-400">
+                      {isAr
+                        ? 'يمكنك إغلاق النافذة وكتابة اسم الحي والشارع مباشرة في خانة العنوان التفصيلي.'
+                        : 'You can close this window and type your district and street address directly in the address field.'}
+                    </p>
                   </div>
-                  <div className="w-2 h-2 bg-emerald-500 rotate-45 -mt-1" />
+                )}
+            </div>
+
+            {/* Bottom Confirmation Bar */}
+            <div className="w-full bg-neutral-900 border-t border-white/10 p-3.5 sm:p-4 flex flex-col sm:flex-row items-center justify-between gap-3 shrink-0">
+              <div className="space-y-0.5 w-full sm:w-auto text-start">
+                <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                  <MapPin className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span>{tempAddress}</span>
+                </div>
+                <div className="text-[11px] text-gray-400">
+                  {isAr ? 'يمكنك تعديل الشارع أو المعلم القريب في خانة العنوان بعد التثبيت' : 'You can add street or landmark details after confirming'}
                 </div>
               </div>
 
-              {/* Bottom Info Bar inside Map */}
-              <div className="w-full bg-neutral-900/90 border-t border-white/10 p-3 sm:p-4 flex flex-col sm:flex-row items-center justify-between gap-3 text-right">
-                <div className="space-y-0.5 w-full sm:w-auto">
-                  <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                    <MapPin className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span>{tempAddress}</span>
-                  </div>
-                  <div className="text-[11px] text-gray-400 font-mono">
-                    GPS: {tempCoords.latitude.toFixed(4)}, {tempCoords.longitude.toFixed(4)}
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 w-full sm:w-auto">
-                  <button
-                    type="button"
-                    onClick={() => setIsMapModalOpen(false)}
-                    className="flex-1 sm:flex-none px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-gray-300 text-xs font-bold transition-all cursor-pointer"
-                  >
-                    {isAr ? 'إلغاء' : 'Cancel'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      emitCoords(tempCoords);
-                      emitLocationName(tempAddress);
-                      setIsMapModalOpen(false);
-                    }}
-                    className="flex-1 sm:flex-none px-5 py-2.5 rounded-xl bg-brand-red hover:bg-red-700 text-white text-xs font-bold transition-all shadow-lg shadow-brand-red/30 flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>{isAr ? 'تثبيت هذا الموقع' : 'Confirm Location'}</span>
-                  </button>
-                </div>
+              <div className="flex items-center gap-2 w-full sm:w-auto">
+                <button
+                  type="button"
+                  onClick={() => setIsMapModalOpen(false)}
+                  className="flex-1 sm:flex-none px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-gray-200 text-xs font-bold transition-all cursor-pointer"
+                >
+                  {isAr ? 'إلغاء' : 'Cancel'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    emitCoords(tempCoords);
+                    emitLocationName(tempAddress);
+                    setIsMapModalOpen(false);
+                  }}
+                  className="flex-1 sm:flex-none px-5 py-2.5 rounded-xl bg-brand-red hover:bg-red-700 text-white text-xs font-bold transition-all shadow-lg shadow-brand-red/30 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>{isAr ? 'تثبيت هذا الحي' : 'Confirm District'}</span>
+                </button>
               </div>
             </div>
           </div>

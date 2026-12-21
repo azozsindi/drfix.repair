@@ -98,7 +98,10 @@ import {
   cleanCarModel,
   areCarsEqual,
   getCarSignature,
-  deduplicateCarsList
+  deduplicateCarsList,
+  validateCarYear,
+  MIN_CAR_YEAR,
+  getMaxCarYear
 } from './components/CustomerAccountSystem';
 import { BookingTimeSlotPicker } from './components/BookingTimeSlotPicker';
 import { BookingCtaSection } from './components/BookingCtaSection';
@@ -1407,7 +1410,7 @@ const Hero = ({ settings }: { settings: AppSettings }) => {
           </motion.div>
 
           <h1 className="text-[1.65rem] xs:text-3xl sm:text-4xl md:text-5xl lg:text-6xl font-display font-black leading-[1.25] sm:leading-tight md:leading-[1.15] mb-4 sm:mb-6 italic uppercase tracking-tight">
-            {lang === 'ar' ? (settings.heroTitle || t.hero.title) : t.hero.title} <br className="hidden sm:inline" />
+            {lang === 'ar' ? (settings.heroTitle || t.hero.title) : t.hero.title}{' '}<br className="hidden sm:inline" />
             <span className="text-brand-red relative inline-block mt-1 sm:mt-0">
               {lang === 'ar' ? (settings.heroSubtitle || t.hero.titleAccent) : t.hero.titleAccent}
               <motion.div 
@@ -1514,12 +1517,16 @@ const Hero = ({ settings }: { settings: AppSettings }) => {
             {settings.showHeroImageBadge !== false && (
               <div className="absolute bottom-2.5 right-2.5 sm:bottom-6 sm:right-6 bg-brand-black/90 backdrop-blur-md border border-white/15 rounded-xl px-2.5 py-1 sm:px-3.5 sm:py-2 flex items-center gap-2 sm:gap-3 shadow-xl pointer-events-none max-w-[85%]">
                 <div className="w-2 h-2 sm:w-3 sm:h-3 rounded-full bg-green-500 animate-ping shrink-0" />
-                <div className="text-right min-w-0">
+                <div className={cn("min-w-0", lang === 'ar' ? "text-right" : "text-left")}>
                   <div className="text-[10px] sm:text-xs font-bold text-white leading-tight truncate">
-                    {settings.heroImageBadgeTitle || (lang === 'ar' ? "خدمة متنقلة وسريعة" : "Fast & Mobile Service")}
+                    {lang === 'ar'
+                      ? (settings.heroImageBadgeTitle || "خدمة متنقلة وسريعة")
+                      : "Fast & Mobile Service"}
                   </div>
                   <div className="text-[9px] sm:text-[10px] text-gray-400 mt-0.5 truncate">
-                    {settings.heroImageBadgeSubtitle || (lang === 'ar' ? "نصلك أينما كنت بجدة" : "We reach you anywhere in Jeddah")}
+                    {lang === 'ar'
+                      ? (settings.heroImageBadgeSubtitle || "نصلك أينما كنت بجدة")
+                      : "We reach you anywhere in Jeddah"}
                   </div>
                 </div>
               </div>
@@ -1610,9 +1617,13 @@ const ServiceCard = React.memo(({ icon: Icon, title, description, onClick }: { i
         <Icon className="w-4 h-4 text-brand-red group-hover:text-white transition-colors" />
       </div>
       <h3 className="text-base font-display font-black mb-2 italic uppercase tracking-tight relative z-10 group-hover:text-brand-red transition-colors whitespace-normal">{title}</h3>
-      <p className="text-gray-400 text-[10px] leading-relaxed relative z-10 flex-1 whitespace-normal line-clamp-3">{description}</p>
+      <p className="text-gray-400 text-[11px] leading-relaxed relative z-10 flex-1 whitespace-normal line-clamp-3">{description}</p>
+
+      <div className="mt-3 pt-2.5 border-t border-white/10 text-[10px] text-gray-400/90 font-medium relative z-10">
+        {t.services.pricingNote}
+      </div>
       
-      <div className={cn("mt-6 flex items-center gap-2 text-brand-red font-bold italic text-xs opacity-90 sm:opacity-0 sm:group-hover:opacity-100 transition-all sm:group-hover:translate-x-2", lang === 'en' && "sm:group-hover:-translate-x-2")} style={{ transform: 'translateZ(15px)' }}>
+      <div className={cn("mt-3 flex items-center gap-2 text-brand-red font-bold italic text-xs opacity-90 sm:opacity-0 sm:group-hover:opacity-100 transition-all sm:group-hover:translate-x-2", lang === 'en' && "sm:group-hover:-translate-x-2")} style={{ transform: 'translateZ(15px)' }}>
         <span>{t.services.bookNow}</span>
         <ArrowLeft className={cn("w-3.5 h-3.5 transition-transform", lang === 'en' && "rotate-180")} />
       </div>
@@ -1740,6 +1751,23 @@ const Services = ({ onServiceSelect }: { onServiceSelect: (type: string) => void
     return merged.length > 0 ? merged : (STATIC_SERVICES as any);
   }, [services]);
 
+  const resolveServiceCopy = (service: ServiceItem) => {
+    if (lang === 'ar') {
+      return { title: service.title, description: service.description };
+    }
+    const matchedStatic = STATIC_SERVICES.find(
+      (s) => s.title === service.title || s.id === service.id
+    );
+    const hasArabic = (txt?: string) => /[\u0600-\u06FF]/.test(txt || '');
+    const titleEn = (service.titleEn && !hasArabic(service.titleEn))
+      ? service.titleEn
+      : (matchedStatic?.titleEn || (!hasArabic(service.title) ? service.title : 'Auto Maintenance Service'));
+    const descEn = (service.descriptionEn && !hasArabic(service.descriptionEn))
+      ? service.descriptionEn
+      : (matchedStatic?.descriptionEn || (!hasArabic(service.description) ? service.description : 'Professional mobile and workshop maintenance across Jeddah.'));
+    return { title: titleEn, description: descEn };
+  };
+
   if (loading) return null;
 
   return (
@@ -1748,7 +1776,7 @@ const Services = ({ onServiceSelect }: { onServiceSelect: (type: string) => void
         <div className="flex flex-col md:flex-row justify-between items-center mb-12 md:mb-16 gap-4">
           <div className={cn("text-center md:text-right", lang === 'en' && "md:text-left")}>
             <h2 className="text-2xl md:text-4xl font-display font-black mb-4 italic uppercase">
-              {t.services.title} <span className="text-brand-red">{t.services.titleAccent}</span>
+              {t.services.title}{' '}<span className="text-brand-red">{t.services.titleAccent}</span>
             </h2>
             <div className={cn("w-20 md:w-24 h-1.5 bg-brand-red mx-auto md:mx-0 rounded-full", lang === 'en' && "md:mr-0 md:ml-auto")} />
           </div>
@@ -1782,16 +1810,33 @@ const Services = ({ onServiceSelect }: { onServiceSelect: (type: string) => void
             isMouseDown ? "cursor-grabbing" : "cursor-grab"
           )}
         >
-          {allServices.map((service) => (
-            <div key={service.id} className="w-[85vw] max-w-[280px] sm:max-w-[320px] md:max-w-[340px] shrink-0 h-full">
-              <ServiceCard 
-                icon={getIcon(service.icon)} 
-                title={lang === 'ar' ? service.title : (service.titleEn || service.title)} 
-                description={lang === 'ar' ? service.description : (service.descriptionEn || service.description)}
-                onClick={() => onServiceSelect(service.title)}
-              />
-            </div>
-          ))}
+          {allServices.map((service) => {
+            const copy = resolveServiceCopy(service);
+            return (
+              <div key={service.id} className="w-[85vw] max-w-[280px] sm:max-w-[320px] md:max-w-[340px] shrink-0 h-full">
+                <ServiceCard 
+                  icon={getIcon(service.icon)} 
+                  title={copy.title} 
+                  description={copy.description}
+                  onClick={() => onServiceSelect(service.title)}
+                />
+              </div>
+            );
+          })}
+        </div>
+
+        {/* All 13 services clarity strip */}
+        <div className="mt-2 pt-4 border-t border-white/10 flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-start">
+          <p className="text-xs sm:text-sm text-gray-400">
+            {t.services.moreServicesNote}
+          </p>
+          <Link
+            to="/booking"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white/5 hover:bg-brand-red border border-white/10 hover:border-brand-red text-white text-xs font-bold transition-all shrink-0"
+          >
+            <span>{t.services.viewAllInBooking}</span>
+            <ArrowLeft className={cn("w-3.5 h-3.5", lang === 'en' && "rotate-180")} />
+          </Link>
         </div>
       </div>
     </section>
@@ -2012,6 +2057,62 @@ const Gallery = ({ settings }: { settings?: AppSettings }) => {
     return merged.length > 0 ? merged : STATIC_GALLERY;
   }, [items]);
 
+  const [lightboxItem, setLightboxItem] = useState<{ src: string; title: string; category: string } | null>(null);
+  useScrollLock(Boolean(lightboxItem));
+
+  useEffect(() => {
+    if (!lightboxItem) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightboxItem(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lightboxItem]);
+
+  const translateGalleryField = (value: string, explicitEn?: string, kind: 'title' | 'category' = 'title'): string => {
+    if (lang === 'ar') return value;
+    const hasArabic = (txt?: string) => /[\u0600-\u06FF]/.test(txt || '');
+    if (explicitEn && !hasArabic(explicitEn)) return explicitEn;
+    if (!hasArabic(value)) return value;
+
+    const normalized = (value || '').trim();
+    const exactMap: Record<string, string> = {
+      'صيانة محركات': 'Engine Maintenance',
+      'فحص كمبيوتر': 'Computer Diagnostics',
+      'تعديل بودي': 'Body Repair',
+      'تلميع ساطع': 'Deep Detailing',
+      'صيانة': 'Maintenance',
+      'سمكرة': 'Bodywork',
+      'سمكرة وطلاء': 'Body & Paint',
+      'تلميع': 'Detailing',
+      'كهرباء': 'Electrical',
+      'كهرباء وبرمجة': 'Electrical & Programming',
+      'برمجة': 'Programming',
+      'تكييف': 'AC & Cooling',
+      'تكييف وتبريد': 'AC & Cooling',
+      'ميكانيكا': 'Mechanics',
+      'ميكانيكا عامة': 'General Mechanics',
+      'فحص': 'Inspection',
+      'فحص قبل الشراء': 'Pre-Purchase Inspection',
+      'فرامل': 'Brakes',
+      'بطاريات': 'Battery Service',
+      'إطارات': 'Tires & Alignment',
+      'صيانة دورية': 'Routine Maintenance',
+      'خدمة متنقلة': 'Mobile Service',
+      'غسيل': 'Car Wash'
+    };
+    if (exactMap[normalized]) return exactMap[normalized];
+
+    if (normalized.includes('محرك')) return 'Engine Repair & Care';
+    if (normalized.includes('كمبيوتر') || normalized.includes('فحص')) return 'Diagnostic Inspection';
+    if (normalized.includes('بودي') || normalized.includes('سمكر') || normalized.includes('طلاء') || normalized.includes('دهان')) return 'Body & Paint Craftsmanship';
+    if (normalized.includes('تلميع') || normalized.includes('غسيل')) return 'Premium Detailing';
+    if (normalized.includes('تكييف') || normalized.includes('فريون')) return 'AC & Cooling Service';
+    if (normalized.includes('كهرب') || normalized.includes('بطار')) return 'Electrical & Battery Service';
+    if (normalized.includes('فرامل') || normalized.includes('فحمات')) return 'Brake System Service';
+    return kind === 'category' ? 'Maintenance' : 'Workshop Showcase';
+  };
+
   if (loading) return null;
 
   return (
@@ -2019,7 +2120,7 @@ const Gallery = ({ settings }: { settings?: AppSettings }) => {
       <div className="max-w-7xl mx-auto px-4 md:px-6">
         <div className={cn("text-center mb-12 sm:mb-16", lang === 'en' && "md:text-left")}>
           <h2 className="text-2xl md:text-4xl font-display font-black mb-3 italic uppercase">
-            {t.gallery.title} <span className="text-brand-red">{t.gallery.titleAccent}</span>
+            {t.gallery.title}{' '}<span className="text-brand-red">{t.gallery.titleAccent}</span>
           </h2>
           <div className={cn("w-20 md:w-24 h-1.5 bg-brand-red mx-auto rounded-full", lang === 'en' && "md:mr-0 md:ml-auto")} />
           <p className="mt-3 text-xs sm:text-sm text-gray-400/80 font-normal max-w-xl mx-auto tracking-wide leading-relaxed">
@@ -2028,35 +2129,105 @@ const Gallery = ({ settings }: { settings?: AppSettings }) => {
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5 sm:gap-4">
-          {allItems.map((item, idx) => (
+          {allItems.map((item, idx) => {
+            const displayTitle = translateGalleryField(item.title, item.titleEn, 'title');
+            const displayCategory = translateGalleryField(item.category, item.categoryEn, 'category');
+            const imgSrc = getImageWithCacheBust(item.imageUrl, (item as any).updatedAt || settings?.imageUpdatedAt);
+            return (
+              <motion.button
+                type="button"
+                key={item.id}
+                initial={{ opacity: 0, scale: 0.9 }}
+                whileInView={{ opacity: 1, scale: 1 }}
+                transition={{ delay: idx * 0.05 }}
+                viewport={{ once: true, margin: "-50px" }}
+                onClick={() => setLightboxItem({ src: imgSrc, title: displayTitle, category: displayCategory })}
+                className="group relative aspect-square rounded-2xl overflow-hidden border border-white/10 hover:border-brand-red/60 shadow-lg cursor-zoom-in text-start w-full"
+                aria-label={lang === 'ar' ? `تكبير صورة: ${displayTitle}` : `Zoom image: ${displayTitle}`}
+              >
+                <img 
+                  src={imgSrc} 
+                  alt={displayTitle} 
+                  loading="lazy"
+                  className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-110"
+                  referrerPolicy="no-referrer"
+                />
+                <div className="absolute top-2.5 left-2.5 bg-black/70 backdrop-blur-md border border-white/20 rounded-full p-1.5 text-white/90 opacity-0 group-hover:opacity-100 transition-opacity">
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </div>
+                <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-transparent flex flex-col justify-end p-3.5 sm:p-4 transition-all">
+                  <span className="text-brand-red text-[10px] sm:text-xs font-bold uppercase tracking-wider mb-0.5">
+                    {displayCategory}
+                  </span>
+                  <h4 className="text-white text-xs sm:text-sm font-bold line-clamp-2 leading-snug drop-shadow-md">
+                    {displayTitle}
+                  </h4>
+                </div>
+              </motion.button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Gallery Image Lightbox Modal */}
+      <AnimatePresence>
+        {lightboxItem && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            onClick={() => setLightboxItem(null)}
+            className="fixed inset-0 z-[9999] bg-black/95 backdrop-blur-xl flex flex-col items-center justify-center p-3 sm:p-6 cursor-zoom-out overscroll-contain"
+          >
+            <div className="absolute top-4 sm:top-6 left-4 sm:left-6 right-4 sm:right-6 flex justify-between items-center z-20 pointer-events-auto">
+              <div className="flex items-center gap-2 bg-white/10 backdrop-blur-md rounded-full px-3.5 py-1.5 border border-white/15 text-xs text-white/90 font-medium">
+                <ZoomIn className="w-4 h-4 text-brand-red" />
+                <span>{lightboxItem.category}</span>
+              </div>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setLightboxItem(null);
+                }}
+                className="w-10 h-10 rounded-full bg-white/15 hover:bg-brand-red text-white flex items-center justify-center transition-all duration-200 border border-white/20 active:scale-95 shadow-lg cursor-pointer"
+                aria-label={lang === 'ar' ? 'إغلاق الصورة' : 'Close image'}
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
             <motion.div
-              key={item.id}
-              initial={{ opacity: 0, scale: 0.9 }}
-              whileInView={{ opacity: 1, scale: 1 }}
-              transition={{ delay: idx * 0.05 }}
-              viewport={{ once: true, margin: "-50px" }}
-              className="group relative aspect-square rounded-2xl overflow-hidden border border-white/10 shadow-lg"
+              initial={{ scale: 0.92, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.92, opacity: 0 }}
+              transition={{ type: "spring", damping: 25, stiffness: 300 }}
+              onClick={(e) => e.stopPropagation()}
+              className="relative max-w-4xl w-full flex flex-col items-center justify-center gap-3 cursor-default"
             >
-              <img 
-                src={getImageWithCacheBust(item.imageUrl, (item as any).updatedAt || settings?.imageUpdatedAt)} 
-                alt={lang === 'ar' ? item.title : (item.titleEn || item.title)} 
-                loading="lazy"
-                className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-110"
+              <img
+                src={lightboxItem.src}
+                alt={lightboxItem.title}
+                className="max-h-[78vh] max-w-full w-auto h-auto object-contain rounded-2xl border border-white/15 shadow-2xl"
                 referrerPolicy="no-referrer"
               />
-              {/* Permanent elegant gradient with visible title & category */}
-              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-transparent flex flex-col justify-end p-3.5 sm:p-4 transition-all">
-                <span className="text-brand-red text-[10px] sm:text-xs font-bold uppercase tracking-wider mb-0.5">
-                  {lang === 'ar' ? item.category : (item.categoryEn || item.category)}
+              <div className="text-center space-y-0.5">
+                <span className="text-brand-red text-xs font-bold uppercase tracking-wider block">
+                  {lightboxItem.category}
                 </span>
-                <h4 className="text-white text-xs sm:text-sm font-bold line-clamp-2 leading-snug drop-shadow-md">
-                  {lang === 'ar' ? item.title : (item.titleEn || item.title)}
+                <h4 className="text-white text-sm sm:text-base font-bold">
+                  {lightboxItem.title}
                 </h4>
               </div>
             </motion.div>
-          ))}
-        </div>
-      </div>
+
+            <div className="absolute bottom-4 sm:bottom-6 text-center text-xs text-gray-400 pointer-events-none">
+              {lang === 'ar' ? 'انقر في أي مكان أو اضغط Esc للإغلاق' : 'Click anywhere or press Esc to close'}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </section>
   );
 };
@@ -2084,8 +2255,10 @@ const BookingForm = ({
   const initialDraft = React.useMemo(() => loadBookingDraft(), []);
 
   const [isSubmitted, setIsSubmitted] = useState(false);
+  const [bookingCompletedLock, setBookingCompletedLock] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [bookingError, setBookingError] = useState<string | null>(null);
+  const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState(false);
   const [validationSummary, setValidationSummary] = useState<string[]>([]);
   const [locationFieldError, setLocationFieldError] = useState<string | null>(null);
   const [confirmedBookingId, setConfirmedBookingId] = useState<string | null>(null);
@@ -2110,10 +2283,12 @@ const BookingForm = ({
   const [savingCar, setSavingCar] = useState<boolean>(false);
   const [carFormError, setCarFormError] = useState<string | null>(null);
   const [carFieldErrors, setCarFieldErrors] = useState<{ make?: string; model?: string; year?: string }>({});
+  const [hasAttemptedCarSubmit, setHasAttemptedCarSubmit] = useState<boolean>(false);
   
   const { t, lang } = useLanguage();
   const { customer, openAuthModal, setIsPortalOpen, addCar } = useCustomer();
   const { register, handleSubmit, reset, setValue, watch, formState: { errors } } = useForm<BookingFormData>({
+    mode: 'onChange',
     defaultValues: {
       serviceType: initialDraft?.serviceType || '',
       description: initialDraft?.description || '',
@@ -2125,10 +2300,72 @@ const BookingForm = ({
   const watchedServiceType = watch('serviceType');
   const watchedDescription = watch('description');
   const watchedCustomerName = watch('customerName');
+  const watchedPhone = watch('phone');
+
+  // Live-update Step 3 validation summary on every field change after the first submit attempt
+  React.useEffect(() => {
+    if (!hasAttemptedSubmit) return;
+    const msgs: string[] = [];
+    if (!watchedServiceType) {
+      msgs.push(lang === 'ar' ? 'يرجى اختيار نوع الخدمة المطلوبة.' : 'Please select a service type.');
+    }
+    const descTrimmed = String(watchedDescription || '').trim();
+    if (!descTrimmed) {
+      msgs.push(lang === 'ar' ? 'يرجى كتابة وصف مختصر للمشكلة أو الصيانة المطلوبة.' : 'Please describe the issue or service needed.');
+    } else if (descTrimmed.length < 5) {
+      msgs.push(lang === 'ar' ? 'يرجى كتابة وصف أوضح (5 أحرف على الأقل).' : 'Please enter at least 5 characters.');
+    }
+    if (!coords && locationName.trim().length < 3) {
+      const locMsg = lang === 'ar'
+        ? 'يرجى تحديد موقع السيارة عبر GPS أو قائمة الأحياء أو كتابة اسم الحي والعنوان.'
+        : 'Please set your vehicle location via GPS, district picker, or address.';
+      setLocationFieldError(locMsg);
+      msgs.push(locMsg);
+    } else {
+      setLocationFieldError(null);
+    }
+    if (!String(watchedCustomerName || '').trim()) {
+      msgs.push(lang === 'ar' ? 'يرجى إدخال اسم العميل.' : 'Please enter your name.');
+    }
+    if (!String(watchedPhone || customer?.phone || '').trim()) {
+      msgs.push(lang === 'ar' ? 'رقم الجوال مطلوب لتأكيد الموعد.' : 'Mobile number is required.');
+    }
+    setValidationSummary(msgs);
+  }, [
+    hasAttemptedSubmit,
+    watchedServiceType,
+    watchedDescription,
+    watchedCustomerName,
+    watchedPhone,
+    customer?.phone,
+    locationName,
+    coords,
+    lang
+  ]);
+
+  // Live-update Step 2 / Inline Add Car errors whenever inputs change
+  React.useEffect(() => {
+    if (!hasAttemptedCarSubmit) return;
+    const nextErrors: { make?: string; model?: string; year?: string } = {};
+    if (!newCarMake.trim()) nextErrors.make = lang === 'ar' ? 'يرجى إدخال ماركة السيارة (مثال: تويوتا).' : 'Please enter car make.';
+    if (!newCarModel.trim()) nextErrors.model = lang === 'ar' ? 'يرجى إدخال موديل السيارة (مثال: كامري).' : 'Please enter car model.';
+    const yrCheck = validateCarYear(newCarYear, lang);
+    if (!yrCheck.valid) nextErrors.year = yrCheck.error;
+    setCarFieldErrors(nextErrors);
+    if (Object.keys(nextErrors).length === 0) {
+      setCarFormError(null);
+    } else {
+      setCarFormError(
+        lang === 'ar'
+          ? 'يرجى تصحيح الحقول الموضحة أدناه قبل حفظ السيارة.'
+          : 'Please fix the highlighted fields below before saving.'
+      );
+    }
+  }, [hasAttemptedCarSubmit, newCarMake, newCarModel, newCarYear, lang]);
 
   // Auto-save form draft to sessionStorage so no input is lost on accidental reload or error
   React.useEffect(() => {
-    if (isSubmitted) return;
+    if (isSubmitted || bookingCompletedLock) return;
     try {
       sessionStorage.setItem(
         BOOKING_DRAFT_KEY,
@@ -2191,6 +2428,7 @@ const BookingForm = ({
 
   const handleSaveInlineCar = async (e: React.FormEvent) => {
     e.preventDefault();
+    setHasAttemptedCarSubmit(true);
     setCarFormError(null);
     const mk = newCarMake.trim();
     const md = newCarModel.trim();
@@ -2200,14 +2438,19 @@ const BookingForm = ({
     const nextFieldErrors: { make?: string; model?: string; year?: string } = {};
     if (!mk) nextFieldErrors.make = lang === 'ar' ? 'يرجى إدخال ماركة السيارة (مثال: تويوتا).' : 'Please enter car make.';
     if (!md) nextFieldErrors.model = lang === 'ar' ? 'يرجى إدخال موديل السيارة (مثال: كامري).' : 'Please enter car model.';
-    if (!yr) nextFieldErrors.year = lang === 'ar' ? 'يرجى إدخال سنة الصنع (مثال: 2023).' : 'Please enter car year.';
+    const yrCheck = validateCarYear(yr, lang);
+    if (!yrCheck.valid || !yrCheck.normalized) {
+      nextFieldErrors.year = yrCheck.error || (lang === 'ar'
+        ? `يرجى إدخال سنة صنع صحيحة بين ${MIN_CAR_YEAR} و ${getMaxCarYear()}.`
+        : `Please enter a valid year between ${MIN_CAR_YEAR} and ${getMaxCarYear()}.`);
+    }
 
     if (Object.keys(nextFieldErrors).length > 0) {
       setCarFieldErrors(nextFieldErrors);
       setCarFormError(
         lang === 'ar'
-          ? 'يرجى إكمال الحقول المطلوبة الموضحة أدناه قبل حفظ السيارة.'
-          : 'Please complete the required fields below.'
+          ? 'يرجى تصحيح الحقول الموضحة أدناه قبل حفظ السيارة.'
+          : 'Please fix the highlighted fields below before saving.'
       );
       return;
     }
@@ -2217,7 +2460,7 @@ const BookingForm = ({
     const ok = await addCar({
       make: mk,
       model: md,
-      year: yr,
+      year: yrCheck.normalized!,
       plateNumber: pl
     });
     setSavingCar(false);
@@ -2225,7 +2468,7 @@ const BookingForm = ({
     if (!ok) {
       setCarFormError(
         lang === 'ar'
-          ? 'تعذر حفظ السيارة حالياً. يرجى المحاولة مجدداً.'
+          ? 'تعذر حفظ السيارة حالياً. يرجى التأكد من البيانات والمحاولة مجدداً.'
           : 'Could not save vehicle right now. Please try again.'
       );
       return;
@@ -2233,11 +2476,14 @@ const BookingForm = ({
 
     setValue('carMake', mk);
     setValue('carModel', md);
-    setValue('carYear', yr);
+    setValue('carYear', yrCheck.normalized!);
     setNewCarMake('');
     setNewCarModel('');
     setNewCarYear('');
     setNewCarPlate('');
+    setHasAttemptedCarSubmit(false);
+    setCarFieldErrors({});
+    setCarFormError(null);
     setShowInlineAddCar(false);
   };
 
@@ -2405,13 +2651,14 @@ const BookingForm = ({
   };
 
   const onInvalidSubmit = (formErrors: Record<string, any>) => {
+    setHasAttemptedSubmit(true);
     const msgs: string[] = [];
     if (formErrors.serviceType?.message) msgs.push(String(formErrors.serviceType.message));
     if (formErrors.description?.message) msgs.push(String(formErrors.description.message));
     if (!coords && locationName.trim().length < 3) {
       const locMsg = lang === 'ar'
-        ? 'يرجى تحديد موقع السيارة عبر GPS أو الخريطة أو كتابة اسم الحي والعنوان.'
-        : 'Please set your vehicle location via GPS, map, or address.';
+        ? 'يرجى تحديد موقع السيارة عبر GPS أو قائمة الأحياء أو كتابة اسم الحي والعنوان.'
+        : 'Please set your vehicle location via GPS, district picker, or address.';
       setLocationFieldError(locMsg);
       msgs.push(locMsg);
     } else {
@@ -2426,7 +2673,8 @@ const BookingForm = ({
   };
 
   const onSubmit = async (data: BookingFormData) => {
-    if (isLoading) return;
+    if (isLoading || isSubmitted || bookingCompletedLock) return;
+    setHasAttemptedSubmit(true);
     setValidationSummary([]);
     setLocationFieldError(null);
 
@@ -2693,16 +2941,26 @@ const BookingForm = ({
         console.warn('GTM / GA4 event tracking notice:', gtagErr);
       }
 
-      // 3. Complete booking directly inside the customer's account (no WhatsApp redirect)
+      // 3. Complete booking directly inside the customer's account and clear all form fields to prevent duplicate submission
       setIsLoading(false);
       setIsSubmitted(true);
+      setBookingCompletedLock(true);
+      setHasAttemptedSubmit(false);
       try { sessionStorage.removeItem(BOOKING_DRAFT_KEY); } catch {}
       reset({
+        serviceType: '',
+        description: '',
         customerName: customer.name || '',
-        phone: customer.phone || ''
+        phone: customer.phone || '',
+        carMake: chosenCar.make || '',
+        carModel: chosenCar.model || '',
+        carYear: chosenCar.year || ''
       });
       setCoords(null);
       setLocationName('');
+      setSelectedTimeSlot('');
+      setIsImmediateBooking(false);
+      setSelectedServiceDate(new Date().toISOString().split('T')[0]);
       setLocationError(null);
       setLocationFieldError(null);
       setValidationSummary([]);
@@ -2715,6 +2973,31 @@ const BookingForm = ({
         ? 'عذراً، حدث خطأ أثناء حفظ الحجز في قاعدة البيانات. يُرجى التحقق من اتصالك بالإنترنت والمحاولة مجدداً.' 
         : 'An error occurred while saving your booking. Please check your connection and try again.');
     }
+  };
+
+  const handleStartNewBooking = () => {
+    setIsSubmitted(false);
+    setBookingCompletedLock(false);
+    setConfirmedBookingId(null);
+    setHasAttemptedSubmit(false);
+    setValidationSummary([]);
+    setLocationFieldError(null);
+    setBookingError(null);
+    const chosenCar = savedCars.find(c => c.id === selectedCarId) || savedCars[0];
+    reset({
+      serviceType: '',
+      description: '',
+      customerName: customer?.name || '',
+      phone: customer?.phone || '',
+      carMake: chosenCar?.make || '',
+      carModel: chosenCar?.model || '',
+      carYear: chosenCar?.year || ''
+    });
+    setCoords(null);
+    setLocationName('');
+    setSelectedTimeSlot('');
+    setIsImmediateBooking(false);
+    try { sessionStorage.removeItem(BOOKING_DRAFT_KEY); } catch {}
   };
 
   return (
@@ -2743,7 +3026,7 @@ const BookingForm = ({
 
           <div className={cn("text-center mb-10 md:mb-12", lang === 'en' && "md:text-left")}>
             <h2 className="text-2xl md:text-3xl font-display font-black mb-4 italic">
-              {t.booking.title} <span className="text-brand-red">{t.booking.titleAccent}</span>
+              {t.booking.title}{' '}<span className="text-brand-red">{t.booking.titleAccent}</span>
             </h2>
             <p className="text-gray-400">{t.booking.description}</p>
             {onOpenWorkflowGuide && (
@@ -3085,35 +3368,55 @@ const BookingForm = ({
                     <p className="text-xs text-red-400 font-bold">{carFormError}</p>
                   )}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <input
-                      type="text"
-                      value={newCarMake}
-                      onChange={(e) => setNewCarMake(e.target.value)}
-                      placeholder={t.booking.carMakePlaceholder}
-                      className="w-full min-h-[42px] bg-white/5 border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:border-brand-red focus:outline-none"
-                    />
-                    <input
-                      type="text"
-                      value={newCarModel}
-                      onChange={(e) => setNewCarModel(e.target.value)}
-                      placeholder={t.booking.carModelPlaceholder}
-                      className="w-full min-h-[42px] bg-white/5 border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:border-brand-red focus:outline-none"
-                    />
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={newCarYear}
-                      onChange={(e) => setNewCarYear(e.target.value)}
-                      placeholder={t.booking.carYearPlaceholder}
-                      className="w-full min-h-[42px] bg-white/5 border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:border-brand-red focus:outline-none"
-                    />
-                    <input
-                      type="text"
-                      value={newCarPlate}
-                      onChange={(e) => setNewCarPlate(e.target.value)}
-                      placeholder={lang === 'ar' ? 'رقم اللوحة (اختياري)' : 'Plate (Optional)'}
-                      className="w-full min-h-[42px] bg-white/5 border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:border-brand-red focus:outline-none"
-                    />
+                    <div>
+                      <input
+                        type="text"
+                        value={newCarMake}
+                        onChange={(e) => setNewCarMake(e.target.value)}
+                        placeholder={t.booking.carMakePlaceholder}
+                        className={cn(
+                          "w-full min-h-[42px] bg-white/5 border rounded-xl px-3 py-2 text-xs text-white focus:border-brand-red focus:outline-none",
+                          carFieldErrors.make ? "border-red-500 ring-1 ring-red-500/40" : "border-white/15"
+                        )}
+                      />
+                      {carFieldErrors.make && <p className="text-[11px] text-red-400 font-bold mt-1">{carFieldErrors.make}</p>}
+                    </div>
+                    <div>
+                      <input
+                        type="text"
+                        value={newCarModel}
+                        onChange={(e) => setNewCarModel(e.target.value)}
+                        placeholder={t.booking.carModelPlaceholder}
+                        className={cn(
+                          "w-full min-h-[42px] bg-white/5 border rounded-xl px-3 py-2 text-xs text-white focus:border-brand-red focus:outline-none",
+                          carFieldErrors.model ? "border-red-500 ring-1 ring-red-500/40" : "border-white/15"
+                        )}
+                      />
+                      {carFieldErrors.model && <p className="text-[11px] text-red-400 font-bold mt-1">{carFieldErrors.model}</p>}
+                    </div>
+                    <div>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={newCarYear}
+                        onChange={(e) => setNewCarYear(e.target.value)}
+                        placeholder={`${t.booking.carYearPlaceholder} (${MIN_CAR_YEAR}–${getMaxCarYear()})`}
+                        className={cn(
+                          "w-full min-h-[42px] bg-white/5 border rounded-xl px-3 py-2 text-xs text-white focus:border-brand-red focus:outline-none",
+                          carFieldErrors.year ? "border-red-500 ring-1 ring-red-500/40" : "border-white/15"
+                        )}
+                      />
+                      {carFieldErrors.year && <p className="text-[11px] text-red-400 font-bold mt-1">{carFieldErrors.year}</p>}
+                    </div>
+                    <div>
+                      <input
+                        type="text"
+                        value={newCarPlate}
+                        onChange={(e) => setNewCarPlate(e.target.value)}
+                        placeholder={lang === 'ar' ? 'رقم اللوحة (اختياري)' : 'Plate (Optional)'}
+                        className="w-full min-h-[42px] bg-white/5 border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:border-brand-red focus:outline-none"
+                      />
+                    </div>
                   </div>
                   <button
                     type="button"
@@ -3305,14 +3608,34 @@ const BookingForm = ({
               </div>
             </div>
 
-            <button 
-              type="submit"
-              disabled={isLoading}
-              className="w-full py-4 bg-brand-red text-white font-display font-black rounded-xl red-glow-hover transition-all text-lg md:text-xl flex items-center justify-center gap-3 cursor-pointer disabled:opacity-50"
-            >
-              {isLoading ? (lang === 'ar' ? 'جارٍ تسجيل الحجز...' : 'Processing...') : t.booking.confirm}
-              <CheckCircle2 className="w-5 h-5 md:w-6 md:h-6" />
-            </button>
+            {bookingCompletedLock && !isSubmitted ? (
+              <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/35 flex flex-col sm:flex-row items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 text-xs sm:text-sm text-emerald-200 font-bold">
+                  <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+                  <span>
+                    {lang === 'ar'
+                      ? `تم إرسال حجزك بنجاح${confirmedBookingId ? ` (${confirmedBookingId})` : ''}. لمنع تكرار الطلب، اضغط «بدء حجز جديد» إذا رغبت بحجز موعد آخر.`
+                      : `Your booking was submitted${confirmedBookingId ? ` (${confirmedBookingId})` : ''}. Click "Start New Booking" to submit another request.`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleStartNewBooking}
+                  className="px-5 py-2.5 rounded-xl bg-brand-red hover:bg-red-700 text-white font-bold text-xs sm:text-sm shrink-0 cursor-pointer"
+                >
+                  {t.booking.startNewBooking}
+                </button>
+              </div>
+            ) : (
+              <button 
+                type="submit"
+                disabled={isLoading || isSubmitted || bookingCompletedLock}
+                className="w-full py-4 bg-brand-red text-white font-display font-black rounded-xl red-glow-hover transition-all text-lg md:text-xl flex items-center justify-center gap-3 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {isLoading ? (lang === 'ar' ? 'جارٍ تسجيل الحجز...' : 'Processing...') : t.booking.confirm}
+                <CheckCircle2 className="w-5 h-5 md:w-6 md:h-6" />
+              </button>
+            )}
           </form>
           )}
 
@@ -3387,10 +3710,10 @@ const BookingForm = ({
                   </Link>
                   <button 
                     type="button"
-                    onClick={() => setIsSubmitted(false)}
+                    onClick={handleStartNewBooking}
                     className="px-4 py-3.5 bg-white/5 hover:bg-white/10 rounded-xl text-gray-300 hover:text-white font-bold text-xs sm:text-sm transition-all cursor-pointer"
                   >
-                    {t.booking.close}
+                    {t.booking.startNewBooking}
                   </button>
                 </div>
               </motion.div>
@@ -3415,19 +3738,22 @@ interface GalleryItem {
 interface ServiceItem {
   id: string;
   title: string;
+  titleEn?: string;
   description: string;
+  descriptionEn?: string;
   icon: string;
   price?: string;
   order?: number;
 }
 
-const FAQItem = ({ question, answer }: { question: string, answer: string }) => {
-  const [isOpen, setIsOpen] = useState(false);
+const FAQItem: React.FC<{ question: string; answer: string; isOpen: boolean; onToggle: () => void }> = ({ question, answer, isOpen, onToggle }) => {
   const { lang } = useLanguage();
   return (
     <div className="border-b border-white/5">
       <button 
-        onClick={() => setIsOpen(!isOpen)}
+        type="button"
+        onClick={onToggle}
+        aria-expanded={isOpen}
         className={cn("w-full py-6 flex justify-between items-center hover:text-brand-red transition-colors cursor-pointer", lang === 'ar' ? "text-right" : "text-left")}
       >
         <span className="text-base font-bold">{question}</span>
@@ -3451,83 +3777,83 @@ const FAQItem = ({ question, answer }: { question: string, answer: string }) => 
 
 const FAQ = () => {
   const { t, lang } = useLanguage();
+  const [openIndex, setOpenIndex] = useState<number | null>(0);
+  const items = [
+    { q: t.faq.q1, a: t.faq.a1 },
+    { q: t.faq.q2, a: t.faq.a2 },
+    { q: t.faq.q3, a: t.faq.a3 }
+  ];
+
   return (
     <section id="faq" className="py-10 sm:py-16 md:py-24 bg-brand-black">
       <div className="max-w-3xl mx-auto px-4 md:px-6">
         <div className={cn("text-center mb-16", lang === 'en' && "md:text-left")}>
           <h2 className="text-2xl md:text-4xl font-display font-black mb-4 italic uppercase">
-            {t.faq.title} <span className="text-brand-red">{t.faq.titleAccent}</span>
+            {t.faq.title}{' '}<span className="text-brand-red">{t.faq.titleAccent}</span>
           </h2>
           <div className={cn("w-20 md:w-24 h-1.5 bg-brand-red mx-auto rounded-full", lang === 'en' && "md:mr-0 md:ml-auto")} />
         </div>
 
         <div className="space-y-2">
-          <FAQItem 
-            question={t.faq.q1} 
-            answer={t.faq.a1} 
-          />
-          <FAQItem 
-            question={t.faq.q2} 
-            answer={t.faq.a2} 
-          />
-          <FAQItem 
-            question={t.faq.q3} 
-            answer={t.faq.a3} 
-          />
+          {items.map((item, idx) => (
+            <FAQItem
+              key={idx}
+              question={item.q}
+              answer={item.a}
+              isOpen={openIndex === idx}
+              onToggle={() => setOpenIndex(prev => (prev === idx ? null : idx))}
+            />
+          ))}
         </div>
       </div>
     </section>
   );
 };
 
-const Footer = React.memo(({ settings, isAdmin, visitorCount }: { settings: AppSettings; isAdmin?: boolean; visitorCount?: number }) => {
-  const [visitors, setVisitors] = useState<number | null>(() => {
-    if (typeof visitorCount === 'number') return visitorCount;
-    try {
-      const cached = localStorage.getItem('drfix_cached_visitors');
-      if (cached) return Number(cached);
-    } catch {}
-    return 1250;
-  });
+const NotFoundPage = () => {
+  const { t, lang } = useLanguage();
+  return (
+    <section className="min-h-[65vh] flex items-center justify-center px-4 py-16 bg-brand-black">
+      <div className="max-w-lg w-full glass-card p-8 sm:p-10 border-brand-red/25 text-center space-y-5 shadow-2xl">
+        <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-brand-red/15 border border-brand-red/35 text-brand-red text-xs font-black tracking-wider">
+          <span>{t.notFound.badge}</span>
+        </div>
+        <div className="text-6xl sm:text-7xl font-display font-black italic text-white/95 tracking-tight">
+          404
+        </div>
+        <h1 className="text-2xl sm:text-3xl font-display font-black text-white">
+          {t.notFound.title}
+        </h1>
+        <p className="text-sm text-gray-300 leading-relaxed">
+          {t.notFound.description}
+        </p>
+        <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
+          <Link
+            to="/"
+            className="w-full sm:w-auto px-6 py-3.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white font-bold text-sm transition-all flex items-center justify-center gap-2"
+          >
+            {lang === 'ar' ? <ArrowRight className="w-4 h-4 text-brand-red" /> : <ArrowLeft className="w-4 h-4 text-brand-red" />}
+            <span>{t.notFound.backHome}</span>
+          </Link>
+          <Link
+            to="/booking"
+            className="w-full sm:w-auto px-6 py-3.5 rounded-xl bg-brand-red hover:bg-red-700 text-white font-display font-black text-sm shadow-lg shadow-brand-red/25 transition-all flex items-center justify-center gap-2"
+          >
+            <Car className="w-4 h-4" />
+            <span>{t.notFound.bookNow}</span>
+          </Link>
+        </div>
+      </div>
+    </section>
+  );
+};
+
+const Footer = React.memo(({ settings }: { settings: AppSettings; isAdmin?: boolean; visitorCount?: number }) => {
   const [legalModalState, setLegalModalState] = useState<{ isOpen: boolean; tab: 'privacy' | 'terms' }>({
     isOpen: false,
     tab: 'privacy'
   });
   const { t, lang } = useLanguage();
-
-  useEffect(() => {
-    if (typeof visitorCount === 'number') {
-      setVisitors(visitorCount);
-    }
-  }, [visitorCount]);
-
-  useEffect(() => {
-    if (sessionStorage.getItem('drfix_firestore_quota_exceeded') === 'true') {
-      return;
-    }
-
-    const recordVisit = async () => {
-      const statsRef = doc(db, 'stats', 'global');
-      try {
-        const hasVisited = sessionStorage.getItem('hasVisited');
-        if (!hasVisited) {
-          await updateDoc(statsRef, {
-            visitorCount: increment(1)
-          });
-          sessionStorage.setItem('hasVisited', 'true');
-        }
-      } catch (error) {
-        if (!isFirestoreQuotaError(error)) {
-          console.error("Error updating visitor count:", error);
-        } else {
-          console.warn("[Firestore Quota] Visitor count offline fallback.");
-          try { sessionStorage.setItem('drfix_firestore_quota_exceeded', 'true'); } catch {}
-        }
-      }
-    };
-
-    recordVisit();
-  }, []);
 
   return (
     <footer className="bg-brand-black border-t border-white/5 pt-10 sm:pt-12 pb-36 sm:pb-40 md:pb-14">
@@ -3566,13 +3892,6 @@ const Footer = React.memo(({ settings, isAdmin, visitorCount }: { settings: AppS
               <span>{settings.phone || '0546870807'}</span>
             </a>
           </div>
-          
-          {visitors !== null && (
-            <div className="mt-8 flex items-center gap-2 text-gray-500 text-sm">
-              <div className="w-2 h-2 rounded-full bg-brand-red animate-pulse" />
-              <span>{t.footer.visitors}: {visitors.toLocaleString()}</span>
-            </div>
-          )}
         </div>
         
         <div>
@@ -3683,7 +4002,11 @@ const Footer = React.memo(({ settings, isAdmin, visitorCount }: { settings: AppS
     </div>
     <div className="max-w-7xl mx-auto px-6 mt-12 pt-8 border-t border-white/5 flex flex-col md:flex-row justify-between items-center gap-4 text-gray-500 text-xs sm:text-sm font-mono">
       <div className="text-center md:text-start flex flex-col sm:flex-row items-center gap-2">
-        <span>{settings.copyrightText || `© ${new Date().getFullYear()} DR. FIX AUTO SERVICES. ${t.footer.rights}`}</span>
+        <span>
+          {lang === 'ar'
+            ? (settings.copyrightText || `© ${new Date().getFullYear()} جميع الحقوق محفوظة لدى DR.FIX`)
+            : `© ${new Date().getFullYear()} DR. FIX AUTO SERVICES. ${t.footer.rights}`}
+        </span>
         <span className="hidden sm:inline text-gray-700">•</span>
         <span className="text-gray-400 font-sans inline-flex items-center gap-1">
           <span>{lang === 'ar' ? 'سجل تجاري:' : 'CR:'}</span>
@@ -3762,7 +4085,7 @@ const Process = () => {
       <div className="max-w-7xl mx-auto px-4 md:px-6 relative z-10">
         <div className={cn("text-center mb-16", lang === 'en' && "md:text-left")}>
           <h2 className="text-2xl md:text-4xl font-display font-black mb-4 italic uppercase">
-            {t.process.title} <span className="text-brand-red">{t.process.titleAccent}</span>
+            {t.process.title}{' '}<span className="text-brand-red">{t.process.titleAccent}</span>
           </h2>
           <p className="text-gray-400 max-w-2xl mx-auto">{t.process.description}</p>
         </div>
@@ -4600,6 +4923,7 @@ function MainContent() {
           } />
           <Route path="/booking" element={<BookingForm selectedService={selectedService} settings={settings} />} />
           <Route path="/history" element={<Navigate to="/" replace />} />
+          <Route path="*" element={<NotFoundPage />} />
         </Routes>
       </main>
 

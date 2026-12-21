@@ -31,7 +31,10 @@ export const translations = {
       titleAccent: "المميزة",
       description: "حلول متكاملة لصيانة وإصلاح كافة أنواع السيارات بأحدث التقنيات.",
       bookService: "حجز الخدمة",
-      bookNow: "احجز الآن"
+      bookNow: "احجز الآن",
+      pricingNote: "السعر يُحدَّد حسب نوع السيارة والخدمة",
+      moreServicesNote: "هذه أبرز خدماتنا — وتتوفر 13 خدمة صيانة وفحص متكاملة داخل صفحة الحجز",
+      viewAllInBooking: "استعرض جميع الخدمات واحجز موعدك"
     },
     offers: {
       badge: "عروض حصرية",
@@ -153,14 +156,15 @@ export const translations = {
       successTitle: "تم تأكيد حجزك بنجاح!",
       successDesc: "تم حفظ طلبك في حسابك وإشعار فريق Dr. Fix، وسنتواصل معك لتأكيد الموعد.",
       close: "إغلاق",
+      startNewBooking: "بدء حجز جديد",
       services: {
         doorToDoor: "خدمة من الباب للباب",
-        mechanic: "ميكانيكا",
-        electric: "كهرباء",
-        programming: "برمجة",
+        mechanic: "ميكانيكا عامة",
+        electric: "كهرباء وبرمجة",
+        programming: "برمجة كمبيوتر ومفاتيح",
         bodywork: "سمكرة وطلاء",
         maintenance: "صيانة دورية",
-        ac: "تكييف",
+        ac: "تكييف وتبريد",
         brakes: "فرامل ومساعدات",
         inspection: "فحص قبل الشراء",
         tires: "إطارات وميزان",
@@ -168,6 +172,13 @@ export const translations = {
         detailing: "تلميع وحماية",
         other: "أخرى"
       }
+    },
+    notFound: {
+      badge: "خطأ 404",
+      title: "الصفحة غير موجودة",
+      description: "عذراً، الرابط الذي حاولت الوصول إليه غير متوفر أو تم نقله. يمكنك العودة للصفحة الرئيسية أو حجز موعد صيانة مباشرة.",
+      backHome: "العودة للرئيسية",
+      bookNow: "احجز الآن"
     },
     history: {
       badge: "سجل الصيانة",
@@ -324,7 +335,10 @@ export const translations = {
       titleAccent: "Services",
       description: "Integrated solutions for maintenance and repair of all types of cars with the latest technologies.",
       bookService: "Book Service",
-      bookNow: "Book Now"
+      bookNow: "Book Now",
+      pricingNote: "Price varies by vehicle & service",
+      moreServicesNote: "Featured services — all 13 maintenance & inspection services are available on the booking page",
+      viewAllInBooking: "Explore all services & book now"
     },
     offers: {
       badge: "Exclusive Offers",
@@ -446,14 +460,15 @@ export const translations = {
       successTitle: "Booking Confirmed Successfully!",
       successDesc: "Your request has been saved to your account and the Dr. Fix team has been notified.",
       close: "Close",
+      startNewBooking: "Start New Booking",
       services: {
         doorToDoor: "Door to Door Service",
         mechanic: "General Mechanics",
-        electric: "Electrical Diagnostics",
-        programming: "Computer Programming",
-        bodywork: "Bodywork & Paint",
+        electric: "Electrical & Programming",
+        programming: "Computer & Key Programming",
+        bodywork: "Body & Paint",
         maintenance: "Routine Maintenance",
-        ac: "AC & Cooling System",
+        ac: "AC & Cooling",
         brakes: "Brakes & Suspension",
         inspection: "Pre-Purchase Inspection",
         tires: "Tires & Wheel Alignment",
@@ -461,6 +476,13 @@ export const translations = {
         detailing: "Detailing & Protection",
         other: "Other Service"
       }
+    },
+    notFound: {
+      badge: "404 Error",
+      title: "Page Not Found",
+      description: "Sorry, the page you are looking for does not exist or has been moved. You can return to the homepage or book a service directly.",
+      backHome: "Back to Home",
+      bookNow: "Book Now"
     },
     history: {
       badge: "Maintenance History",

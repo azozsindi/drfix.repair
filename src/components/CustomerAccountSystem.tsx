@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useRef } from 'r
 import { 
   User, Car, Calendar, FileText, LogOut, Plus, Trash2, CheckCircle2, 
   Clock, AlertCircle, X, Shield, Phone, MapPin, ChevronLeft, ChevronRight,
+  ChevronDown, ChevronUp, Pencil,
   ExternalLink, Lock, UserCheck, Wrench, Sparkles, Eye, EyeOff,
   MessageCircle, Check, Bell, Moon, Sun, PlusCircle, LayoutDashboard,
   TrendingUp, Navigation, Activity
@@ -60,6 +61,44 @@ export const cleanCarYear = (year?: any, fallbackText?: string): string => {
     if (fallbackMatch) return fallbackMatch[1];
   }
   return str;
+};
+
+export const MIN_CAR_YEAR = 1990;
+export const getMaxCarYear = () => new Date().getFullYear() + 1;
+
+export const validateCarYear = (raw: string, lang: 'ar' | 'en' = 'ar'): { valid: boolean; normalized?: string; error?: string } => {
+  const maxYear = getMaxCarYear();
+  const normalized = String(raw || '')
+    .trim()
+    .replace(/[٠-٩]/g, d => '0123456789'['٠١٢٣٤٥٦٧٨٩'.indexOf(d)])
+    .replace(/[۰-۹]/g, d => '0123456789'['۰۱۲۳۴۵۶۷۸۹'.indexOf(d)]);
+
+  if (!normalized) {
+    return {
+      valid: false,
+      error: lang === 'ar'
+        ? `يرجى إدخال سنة الصنع بين ${MIN_CAR_YEAR} و ${maxYear}.`
+        : `Please enter a manufacture year between ${MIN_CAR_YEAR} and ${maxYear}.`
+    };
+  }
+  if (!/^\d{4}$/.test(normalized)) {
+    return {
+      valid: false,
+      error: lang === 'ar'
+        ? `سنة الصنع يجب أن تكون 4 أرقام بين ${MIN_CAR_YEAR} و ${maxYear}.`
+        : `Manufacture year must be 4 digits between ${MIN_CAR_YEAR} and ${maxYear}.`
+    };
+  }
+  const num = Number(normalized);
+  if (!Number.isInteger(num) || num < MIN_CAR_YEAR || num > maxYear) {
+    return {
+      valid: false,
+      error: lang === 'ar'
+        ? `يرجى إدخال سنة صنع صحيحة بين ${MIN_CAR_YEAR} و ${maxYear}.`
+        : `Please enter a valid manufacture year between ${MIN_CAR_YEAR} and ${maxYear}.`
+    };
+  }
+  return { valid: true, normalized: String(num) };
 };
 
 // Clean make name and remove repeated words (e.g. "تويوتا تويوتا" -> "تويوتا")
@@ -248,7 +287,12 @@ interface CustomerContextType {
   getCustomerAuthHeaders: () => Record<string, string>;
   logout: () => void;
   addCar: (car: Omit<CustomerCar, "id" | "addedAt">) => Promise<boolean>;
+  updateCar: (carId: string, car: Omit<CustomerCar, "id" | "addedAt">) => Promise<{ ok: boolean; error?: string }>;
   removeCar: (carId: string) => Promise<boolean>;
+  updateCustomerBooking: (
+    bookingId: string,
+    payload: { operation: 'cancel' | 'reschedule'; serviceDate?: string; serviceTimeSlot?: string }
+  ) => Promise<{ ok: boolean; booking?: Partial<MaintenanceRecord>; error?: string }>;
   updateProfile: (data: Partial<CustomerProfile>) => Promise<boolean>;
   prefillBookingWithCar: (car: CustomerCar) => void;
 }
@@ -649,6 +693,50 @@ export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   };
 
+  const updateCar = async (carId: string, car: Omit<CustomerCar, "id" | "addedAt">): Promise<{ ok: boolean; error?: string }> => {
+    if (!customer?.id) return { ok: false, error: "يرجى تسجيل الدخول أولاً." };
+    try {
+      const yearCheck = validateCarYear(car.year || "", "ar");
+      if (!yearCheck.valid || !yearCheck.normalized) {
+        return { ok: false, error: yearCheck.error || "سنة الصنع غير صحيحة." };
+      }
+      const cleanMake = cleanCarMake(car.make, car.model);
+      const cleanYear = yearCheck.normalized;
+      const cleanModel = cleanCarModel(cleanMake, car.model, cleanYear);
+      const cleanPlate = (car.plateNumber || "").trim();
+
+      const res = await fetch("/api/customer-auth/cars", {
+        method: "POST",
+        credentials: "include",
+        headers: getCustomerAuthHeaders(),
+        body: JSON.stringify({
+          operation: "edit",
+          carId,
+          car: {
+            make: cleanMake,
+            model: cleanModel,
+            year: cleanYear,
+            plateNumber: cleanPlate,
+            color: (car.color || "").trim()
+          }
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok || !data?.customer) {
+        return { ok: false, error: data?.message || "تعذر تحديث بيانات السيارة حالياً." };
+      }
+      const cleanCars = deduplicateCarsList(
+        Array.isArray(data.customer.cars) ? data.customer.cars : [],
+        data.customer.removedCars || []
+      );
+      setCustomer({ ...data.customer, cars: cleanCars });
+      return { ok: true };
+    } catch (err) {
+      console.error("Error updating car:", err);
+      return { ok: false, error: "تعذر الاتصال بالخادم لتحديث السيارة." };
+    }
+  };
+
   const removeCar = async (carId: string): Promise<boolean> => {
     if (!customer?.id) return false;
     try {
@@ -671,6 +759,34 @@ export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     } catch (err) {
       console.error("Error removing car:", err);
       return false;
+    }
+  };
+
+  const updateCustomerBooking = async (
+    bookingId: string,
+    payload: { operation: 'cancel' | 'reschedule'; serviceDate?: string; serviceTimeSlot?: string }
+  ): Promise<{ ok: boolean; booking?: Partial<MaintenanceRecord>; error?: string }> => {
+    if (!customer?.id) return { ok: false, error: "يرجى تسجيل الدخول أولاً." };
+    try {
+      const res = await fetch("/api/customer-auth/bookings", {
+        method: "POST",
+        credentials: "include",
+        headers: getCustomerAuthHeaders(),
+        body: JSON.stringify({
+          bookingId,
+          operation: payload.operation,
+          serviceDate: payload.serviceDate,
+          serviceTimeSlot: payload.serviceTimeSlot
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        return { ok: false, error: data?.message || "تعذر تحديث الطلب حالياً." };
+      }
+      return { ok: true, booking: data.booking };
+    } catch (err) {
+      console.error("Error updating booking:", err);
+      return { ok: false, error: "تعذر الاتصال بالخادم لتحديث الطلب." };
     }
   };
 
@@ -739,7 +855,9 @@ export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       getCustomerAuthHeaders,
       logout,
       addCar,
+      updateCar,
       removeCar,
+      updateCustomerBooking,
       updateProfile,
       prefillBookingWithCar
     }}>
@@ -1422,8 +1540,8 @@ export const CustomerAuthModal: React.FC = () => {
 // =========================================================================
 export const CustomerPortalModal: React.FC = () => {
   const { 
-    customer, isPortalOpen, setIsPortalOpen, logout, addCar, removeCar, 
-    updateProfile, prefillBookingWithCar, getCustomerAuthHeaders
+    customer, isPortalOpen, setIsPortalOpen, logout, addCar, updateCar, removeCar, 
+    updateCustomerBooking, updateProfile, prefillBookingWithCar, getCustomerAuthHeaders
   } = useCustomer();
 
   // Prevent background scroll when portal modal is open
@@ -1468,14 +1586,33 @@ export const CustomerPortalModal: React.FC = () => {
   const [newYear, setNewYear] = useState(new Date().getFullYear().toString());
   const [newPlate, setNewPlate] = useState('');
   const [newColor, setNewColor] = useState('');
+  const [newCarYearError, setNewCarYearError] = useState<string | null>(null);
   const [addingCar, setAddingCar] = useState(false);
   const [confirmDeleteCarId, setConfirmDeleteCarId] = useState<string | null>(null);
   const [deletingCar, setDeletingCar] = useState(false);
   const [carActionMsg, setCarActionMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
-  // Customer bookings listener
+  // Inline Edit Vehicle states
+  const [editingCarId, setEditingCarId] = useState<string | null>(null);
+  const [editCarMake, setEditCarMake] = useState('');
+  const [editCarModel, setEditCarModel] = useState('');
+  const [editCarYear, setEditCarYear] = useState('');
+  const [editCarPlate, setEditCarPlate] = useState('');
+  const [editCarYearError, setEditCarYearError] = useState<string | null>(null);
+  const [savingEditCar, setSavingEditCar] = useState(false);
+
+  // Booking Cancel / Reschedule & Expandable Notifications states
+  const [confirmCancelBookingId, setConfirmCancelBookingId] = useState<string | null>(null);
+  const [rescheduleBookingId, setRescheduleBookingId] = useState<string | null>(null);
+  const [rescheduleDate, setRescheduleDate] = useState('');
+  const [rescheduleSlot, setRescheduleSlot] = useState('أقرب وقت متاح');
+  const [updatingBookingId, setUpdatingBookingId] = useState<string | null>(null);
+  const [expandedNotifId, setExpandedNotifId] = useState<string | null>(null);
+
+  // Customer bookings state
   const [myBookings, setMyBookings] = useState<MaintenanceRecord[]>([]);
-  const [loadingBookings, setLoadingBookings] = useState(false);
+  const [loadingBookings, setLoadingBookings] = useState(true);
+  const [hasLoadedBookings, setHasLoadedBookings] = useState(false);
 
   // New Request Form State (طلب صيانة جديد)
   const [newReqCarModel, setNewReqCarModel] = useState('');
@@ -1510,59 +1647,93 @@ export const CustomerPortalModal: React.FC = () => {
 
   useEffect(() => {
     if (!isPortalOpen || !customer) return;
+    let isMounted = true;
     setLoadingBookings(true);
-
-    const resultMap = new Map<string, MaintenanceRecord>();
-
-    const updateAndSort = () => {
-      const list = Array.from(resultMap.values());
-      const sorted = sortBookingsNewestFirst(list);
-      setMyBookings(sorted);
-      setLoadingBookings(false);
-    };
+    setHasLoadedBookings(false);
 
     const fetchMyBookings = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const res = await fetch('/api/customer/my-bookings', {
           credentials: 'include',
           headers: getCustomerAuthHeaders()
         });
         const data = await res.json();
-        if (data.success && Array.isArray(data.bookings)) {
+        if (isMounted && data.success && Array.isArray(data.bookings)) {
+          const resultMap = new Map<string, MaintenanceRecord>();
           data.bookings.forEach((b: any) => resultMap.set(b.id, b));
-          updateAndSort();
+          const sorted = sortBookingsNewestFirst(Array.from(resultMap.values()));
+          setMyBookings(sorted);
         }
       } catch (err) {
         console.warn('Customer bookings fetch error:', err);
       } finally {
-        setLoadingBookings(false);
+        if (isMounted) {
+          setLoadingBookings(false);
+          setHasLoadedBookings(true);
+        }
       }
     };
 
     fetchMyBookings();
-    const pollInterval = setInterval(fetchMyBookings, 30000);
+    const pollInterval = setInterval(fetchMyBookings, 90000);
 
     return () => {
+      isMounted = false;
       clearInterval(pollInterval);
     };
   }, [isPortalOpen, customer?.phone, customer?.id]);
 
   if (!isPortalOpen || !customer) return null;
 
+  // Theme helper classes so both Dark and Light modes stay crisp and high-contrast
+  const tText = isDarkMode ? 'text-white' : 'text-gray-900';
+  const tSub = isDarkMode ? 'text-gray-300' : 'text-gray-700';
+  const tMuted = isDarkMode ? 'text-gray-400' : 'text-gray-600';
+  const tCard = isDarkMode ? 'bg-black/40 border-white/10' : 'bg-white border-gray-200 shadow-sm';
+  const tSoftCard = isDarkMode ? 'bg-black/30 border-white/10' : 'bg-gray-50 border-gray-200';
+  const tInnerPanel = isDarkMode ? 'bg-black/60 border-white/5' : 'bg-gray-50 border-gray-200';
+  const tDivider = isDarkMode ? 'border-white/10' : 'border-gray-200';
+  const tInput = isDarkMode
+    ? 'bg-black/50 border-white/15 text-white placeholder:text-gray-500'
+    : 'bg-white border-gray-300 text-gray-900 placeholder:text-gray-400';
+
+  const PREFERRED_TIME_PERIODS = [
+    'أقرب وقت متاح',
+    'الفترة الصباحية (9 ص – 12 ظ)',
+    'فترة الظهيرة (12 ظ – 4 م)',
+    'الفترة المسائية (4 م – 9 م)'
+  ];
+
   // Computed Metrics
   const activeBookings = myBookings.filter(b => b.status !== 'completed' && b.status !== 'cancelled');
   const completedBookings = myBookings.filter(b => b.status === 'completed');
   const totalServices = myBookings.length;
   const latestActiveBooking = activeBookings[0] || null;
+  const isInitialLoading = loadingBookings && !hasLoadedBookings;
+
+  const showToast = (text: string, type: 'success' | 'error' = 'success') => {
+    setCarActionMsg({ text, type });
+    setTimeout(() => setCarActionMsg(null), 4000);
+  };
 
   const handleSaveNewCar = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newMake.trim() || !newModel.trim()) return;
+    setNewCarYearError(null);
+    if (!newMake.trim() || !newModel.trim()) {
+      showToast('يرجى إدخال الشركة المصنعة والموديل.', 'error');
+      return;
+    }
+    const yrCheck = validateCarYear(newYear, 'ar');
+    if (!yrCheck.valid || !yrCheck.normalized) {
+      setNewCarYearError(yrCheck.error || `يرجى إدخال سنة صنع صحيحة بين ${MIN_CAR_YEAR} و ${getMaxCarYear()}.`);
+      return;
+    }
     setAddingCar(true);
     const ok = await addCar({
       make: newMake.trim(),
       model: newModel.trim(),
-      year: newYear.trim() || '2024',
+      year: yrCheck.normalized,
       plateNumber: newPlate.trim(),
       color: newColor.trim()
     });
@@ -1570,11 +1741,92 @@ export const CustomerPortalModal: React.FC = () => {
     if (ok) {
       setNewMake('');
       setNewModel('');
+      setNewYear(new Date().getFullYear().toString());
       setNewPlate('');
       setNewColor('');
+      setNewCarYearError(null);
       setShowAddCarForm(false);
-      setCarActionMsg({ text: 'تمت إضافة سيارتك بنجاح ✅', type: 'success' });
-      setTimeout(() => setCarActionMsg(null), 3500);
+      showToast('تمت إضافة سيارتك بنجاح ✅', 'success');
+    } else {
+      showToast('تعذر حفظ السيارة حالياً، يرجى التأكد من البيانات والمحاولة مجدداً.', 'error');
+    }
+  };
+
+  const startEditCar = (car: CustomerCar) => {
+    setConfirmDeleteCarId(null);
+    setEditingCarId(car.id);
+    setEditCarMake(car.make || '');
+    setEditCarModel(car.model || '');
+    setEditCarYear(car.year || '');
+    setEditCarPlate(car.plateNumber || '');
+    setEditCarYearError(null);
+  };
+
+  const handleSaveEditCar = async (e: React.FormEvent, carId: string) => {
+    e.preventDefault();
+    setEditCarYearError(null);
+    if (!editCarMake.trim() || !editCarModel.trim()) {
+      showToast('يرجى إدخال الشركة المصنعة والموديل.', 'error');
+      return;
+    }
+    const yrCheck = validateCarYear(editCarYear, 'ar');
+    if (!yrCheck.valid || !yrCheck.normalized) {
+      setEditCarYearError(yrCheck.error || `يرجى إدخال سنة صنع صحيحة بين ${MIN_CAR_YEAR} و ${getMaxCarYear()}.`);
+      return;
+    }
+    setSavingEditCar(true);
+    const res = await updateCar(carId, {
+      make: editCarMake.trim(),
+      model: editCarModel.trim(),
+      year: yrCheck.normalized,
+      plateNumber: editCarPlate.trim()
+    });
+    setSavingEditCar(false);
+    if (res.ok) {
+      setEditingCarId(null);
+      setEditCarYearError(null);
+      showToast('تم تحديث بيانات سيارتك بنجاح ✅', 'success');
+    } else {
+      showToast(res.error || 'تعذر تحديث بيانات السيارة حالياً.', 'error');
+    }
+  };
+
+  const handleCancelBooking = async (booking: MaintenanceRecord) => {
+    setUpdatingBookingId(booking.id);
+    const res = await updateCustomerBooking(booking.id, { operation: 'cancel' });
+    setUpdatingBookingId(null);
+    setConfirmCancelBookingId(null);
+    if (res.ok) {
+      setMyBookings(prev => prev.map(item => item.id === booking.id ? { ...item, status: 'cancelled' } : item));
+      showToast('تم إلغاء الطلب بنجاح.', 'success');
+    } else {
+      showToast(res.error || 'تعذر إلغاء الطلب حالياً.', 'error');
+    }
+  };
+
+  const handleRescheduleBooking = async (e: React.FormEvent, booking: MaintenanceRecord) => {
+    e.preventDefault();
+    if (!rescheduleDate) {
+      showToast('يرجى اختيار التاريخ الجديد للموعد.', 'error');
+      return;
+    }
+    setUpdatingBookingId(booking.id);
+    const res = await updateCustomerBooking(booking.id, {
+      operation: 'reschedule',
+      serviceDate: rescheduleDate,
+      serviceTimeSlot: rescheduleSlot
+    });
+    setUpdatingBookingId(null);
+    if (res.ok) {
+      setMyBookings(prev => prev.map(item => item.id === booking.id ? {
+        ...item,
+        serviceDate: rescheduleDate,
+        serviceTimeSlot: rescheduleSlot
+      } : item));
+      setRescheduleBookingId(null);
+      showToast('تم تعديل موعد طلبك بنجاح ✅', 'success');
+    } else {
+      showToast(res.error || 'تعذر تعديل الموعد حالياً.', 'error');
     }
   };
 
@@ -1589,8 +1841,7 @@ export const CustomerPortalModal: React.FC = () => {
       address: editAddress.trim()
     });
     setSavingProfile(false);
-    setCarActionMsg({ text: 'تم حفظ وتحديث بيانات حسابك بنجاح ✅', type: 'success' });
-    setTimeout(() => setCarActionMsg(null), 3500);
+    showToast('تم حفظ وتحديث بيانات حسابك بنجاح ✅', 'success');
   };
 
   // Submit direct new maintenance request
@@ -1598,7 +1849,7 @@ export const CustomerPortalModal: React.FC = () => {
     e.preventDefault();
     if (submittingNewReq || isSubmittingNewReqRef.current) return;
     if (!newReqCarModel.trim()) {
-      alert('يرجى تحديد أو إدخال سيارتك');
+      showToast('يرجى تحديد أو إدخال سيارتك.', 'error');
       return;
     }
 
@@ -1762,7 +2013,7 @@ export const CustomerPortalModal: React.FC = () => {
       console.error('Create request error:', err);
       setSubmittingNewReq(false);
       isSubmittingNewReqRef.current = false;
-      alert('حدث خطأ أثناء إرسال طلب الصيانة، يرجى المحاولة مرة أخرى.');
+      showToast('حدث خطأ أثناء إرسال طلب الصيانة، يرجى المحاولة مرة أخرى.', 'error');
     }
   };
 
@@ -1774,7 +2025,9 @@ export const CustomerPortalModal: React.FC = () => {
           step: 1,
           label: 'تم استلام الطلب',
           badgeText: 'قيد المراجعة ⏳',
-          badgeClass: 'bg-amber-500/15 border-amber-500/30 text-amber-400',
+          badgeClass: isDarkMode
+            ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+            : 'bg-amber-100 border-amber-300 text-amber-900',
           desc: 'تم تسجيل طلبك بنجاح في النظام وجاري مراجعته من قبل إدارة العمليات للتأكيد والتوجيه.',
           pulseColor: 'bg-brand-red',
           isLive: true
@@ -1784,7 +2037,9 @@ export const CustomerPortalModal: React.FC = () => {
           step: 2,
           label: 'تم القبول وتأكيد الموعد',
           badgeText: 'تم القبول وتأكيد الموعد ✅',
-          badgeClass: 'bg-blue-500/20 border-blue-500/40 text-blue-400',
+          badgeClass: isDarkMode
+            ? 'bg-blue-500/20 border-blue-500/40 text-blue-300'
+            : 'bg-blue-100 border-blue-300 text-blue-900',
           desc: 'تم قبول طلبك واعتماد موعد الصيانة وتجهيز الفريق والورشة المتنقلة للانطلاق في الوقت المحدد.',
           pulseColor: 'bg-blue-400',
           isLive: true
@@ -1794,7 +2049,9 @@ export const CustomerPortalModal: React.FC = () => {
           step: 3,
           label: 'الفني في الطريق لموقعك',
           badgeText: 'الفني في الطريق 🚗💨',
-          badgeClass: 'bg-purple-500/25 border-purple-500/50 text-purple-300',
+          badgeClass: isDarkMode
+            ? 'bg-purple-500/25 border-purple-500/50 text-purple-200'
+            : 'bg-purple-100 border-purple-300 text-purple-900',
           desc: 'الفني الميكانيكي المتنقل في طريقه الآن إلى موقعك في جدة! يرجى إبقاء الهاتف متاحاً للتنسيق.',
           pulseColor: 'bg-purple-400',
           isLive: true
@@ -1804,7 +2061,9 @@ export const CustomerPortalModal: React.FC = () => {
           step: 4,
           label: 'جاري الفحص والصيانة',
           badgeText: 'جاري العمل والصيانة 🔧',
-          badgeClass: 'bg-orange-500/25 border-orange-500/50 text-orange-400',
+          badgeClass: isDarkMode
+            ? 'bg-orange-500/25 border-orange-500/50 text-orange-300'
+            : 'bg-orange-100 border-orange-300 text-orange-900',
           desc: 'يقوم الفني الآن بأعمال الفحص والإصلاح المباشر لسيارتك بأحدث المعدات والأجهزة المتطورة.',
           pulseColor: 'bg-orange-400',
           isLive: true
@@ -1814,7 +2073,9 @@ export const CustomerPortalModal: React.FC = () => {
           step: 5,
           label: 'اكتملت الصيانة بنجاح',
           badgeText: 'تم الإنجاز بنجاح 🏁',
-          badgeClass: 'bg-emerald-500/20 border-emerald-500/40 text-emerald-400',
+          badgeClass: isDarkMode
+            ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+            : 'bg-emerald-100 border-emerald-300 text-emerald-900',
           desc: 'تم الانتهاء من كافة أعمال الصيانة بنجاح. نتمنى لك قيادة آمنة ومريحة.',
           pulseColor: 'bg-emerald-400',
           isLive: false
@@ -1824,7 +2085,9 @@ export const CustomerPortalModal: React.FC = () => {
           step: 0,
           label: 'طلب ملغي',
           badgeText: 'ملغي ❌',
-          badgeClass: 'bg-red-500/15 border-red-500/30 text-red-400',
+          badgeClass: isDarkMode
+            ? 'bg-red-500/15 border-red-500/30 text-red-300'
+            : 'bg-red-100 border-red-300 text-red-800',
           desc: 'تم إلغاء هذا الطلب. يمكنك حجز موعد صيانة جديد في أي وقت يناسبك.',
           pulseColor: 'bg-red-400',
           isLive: false
@@ -1834,7 +2097,7 @@ export const CustomerPortalModal: React.FC = () => {
           step: 1,
           label: status,
           badgeText: status,
-          badgeClass: 'bg-gray-700 text-gray-300',
+          badgeClass: isDarkMode ? 'bg-gray-700 text-gray-200' : 'bg-gray-200 text-gray-800',
           desc: 'حالة الطلب قيد التحديث المستمر.',
           pulseColor: 'bg-gray-400',
           isLive: false
@@ -1854,7 +2117,7 @@ export const CustomerPortalModal: React.FC = () => {
         {/* 1. Header: فزعة لصيانة السيارات | بوابة العميل | خدماتك ومتابعتك مباشر     */}
         {/* ========================================================================= */}
         <div className={`p-3.5 sm:p-4.5 border-b ${
-          isDarkMode ? 'border-white/10 bg-[#090B0E]/80' : 'border-gray-200 bg-white/90'
+          isDarkMode ? 'border-white/10 bg-[#090B0E]/80' : 'border-gray-200 bg-white'
         } backdrop-blur-md flex items-center justify-between gap-3 shrink-0`}>
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-[#F52B35] to-[#B3121B] flex items-center justify-center text-white shadow-lg shadow-[#F52B35]/25 shrink-0">
@@ -1862,20 +2125,24 @@ export const CustomerPortalModal: React.FC = () => {
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="font-display font-black text-sm sm:text-base tracking-tight truncate">
+                <h3 className={`font-display font-black text-sm sm:text-base tracking-tight truncate ${tText}`}>
                   dr.fix لصيانة السيارات
                 </h3>
-                <span className="px-2 py-0.5 text-[10px] font-black rounded-full bg-[#F52B35]/15 text-[#FF414A] border border-[#F52B35]/30">
+                <span className={`px-2 py-0.5 text-[10px] font-black rounded-full border ${
+                  isDarkMode
+                    ? 'bg-[#F52B35]/15 text-[#FF414A] border-[#F52B35]/30'
+                    : 'bg-red-50 text-red-700 border-red-200'
+                }`}>
                   بوابة العميل
                 </span>
               </div>
-              <div className="flex items-center gap-1.5 text-[11px] text-emerald-400 font-bold mt-0.5">
+              <div className={`flex items-center gap-1.5 text-[11px] font-bold mt-0.5 ${isDarkMode ? 'text-emerald-400' : 'text-emerald-700'}`}>
                 <span className="relative flex h-2 w-2">
                   <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
                   <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
                 </span>
                 <span>خدماتك ومتابعتك</span>
-                <span className="text-[10px] px-1.5 py-0.2 bg-emerald-500/20 text-emerald-300 rounded font-mono">مباشر</span>
+                <span className={`text-[10px] px-1.5 py-0.2 rounded font-mono ${isDarkMode ? 'bg-emerald-500/20 text-emerald-300' : 'bg-emerald-100 text-emerald-800'}`}>مباشر</span>
               </div>
             </div>
           </div>
@@ -1888,12 +2155,12 @@ export const CustomerPortalModal: React.FC = () => {
               onClick={toggleTheme}
               className={`px-2.5 py-1.5 rounded-xl border text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer active:scale-95 ${
                 isDarkMode 
-                  ? 'bg-white/5 border-white/10 text-gray-300 hover:text-white hover:bg-white/10' 
-                  : 'bg-gray-100 border-gray-300 text-gray-700 hover:bg-gray-200'
+                  ? 'bg-white/5 border-white/10 text-gray-200 hover:text-white hover:bg-white/10' 
+                  : 'bg-gray-100 border-gray-300 text-gray-800 hover:bg-gray-200'
               }`}
               title={isDarkMode ? 'التحويل للوضع الفاتح' : 'التحويل للوضع الداكن'}
             >
-              {isDarkMode ? <Moon className="w-3.5 h-3.5 text-amber-300" /> : <Sun className="w-3.5 h-3.5 text-amber-500" />}
+              {isDarkMode ? <Moon className="w-3.5 h-3.5 text-amber-300" /> : <Sun className="w-3.5 h-3.5 text-amber-600" />}
               <span className="text-[11px] font-bold">{isDarkMode ? 'داكن' : 'فاتح'}</span>
             </button>
 
@@ -1903,7 +2170,7 @@ export const CustomerPortalModal: React.FC = () => {
               onClick={logout}
               title="تسجيل الخروج"
               className={`p-2 rounded-xl transition-colors cursor-pointer text-xs flex items-center gap-1 ${
-                isDarkMode ? 'text-gray-400 hover:text-red-400 bg-white/5 hover:bg-white/10' : 'text-gray-600 hover:text-red-600 bg-gray-100 hover:bg-gray-200'
+                isDarkMode ? 'text-gray-300 hover:text-red-400 bg-white/5 hover:bg-white/10' : 'text-gray-700 hover:text-red-600 bg-gray-100 hover:bg-gray-200'
               }`}
             >
               <LogOut className="w-4 h-4" />
@@ -1915,7 +2182,7 @@ export const CustomerPortalModal: React.FC = () => {
               type="button"
               onClick={() => setIsPortalOpen(false)}
               className={`p-2 rounded-xl transition-colors cursor-pointer ${
-                isDarkMode ? 'text-gray-400 hover:text-white bg-white/5 hover:bg-white/10' : 'text-gray-600 hover:text-black bg-gray-100 hover:bg-gray-200'
+                isDarkMode ? 'text-gray-300 hover:text-white bg-white/5 hover:bg-white/10' : 'text-gray-700 hover:text-black bg-gray-100 hover:bg-gray-200'
               }`}
               title="إغلاق البوابة"
             >
@@ -1926,12 +2193,14 @@ export const CustomerPortalModal: React.FC = () => {
 
         {/* Notice for Google users who haven't saved a phone number yet */}
         {(!customer.phone || customer.phone.length < 9) && (
-          <div className="mx-3.5 sm:mx-5 mt-3 p-3.5 rounded-2xl bg-[#F52B35]/10 border border-[#F52B35]/30 animate-fadeIn">
+          <div className={`mx-3.5 sm:mx-5 mt-3 p-3.5 rounded-2xl border animate-fadeIn ${
+            isDarkMode ? 'bg-[#F52B35]/10 border-[#F52B35]/30' : 'bg-red-50 border-red-200'
+          }`}>
             <div className="flex items-start gap-3">
               <AlertCircle className="w-5 h-5 text-[#F52B35] shrink-0 mt-0.5" />
               <div className="flex-1 min-w-0">
-                <h4 className="text-xs font-bold text-white mb-0.5">خطوة مهمة: يرجى إضافة رقم جوالك</h4>
-                <p className="text-[11px] text-gray-300 mb-2">
+                <h4 className={`text-xs font-bold mb-0.5 ${tText}`}>خطوة مهمة: يرجى إضافة رقم جوالك</h4>
+                <p className={`text-[11px] mb-2 ${tSub}`}>
                   لربط كرت الصيانة التلقائي وتسهيل اتصال الفني بك عند التوجه لموقعك في جدة.
                 </p>
                 <div className="flex items-center gap-2 max-w-sm">
@@ -1941,7 +2210,7 @@ export const CustomerPortalModal: React.FC = () => {
                     onChange={e => setEditPhone(e.target.value)}
                     placeholder="05XXXXXXXX"
                     dir="ltr"
-                    className="flex-1 bg-black/60 border border-white/15 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-[#F52B35] text-right font-mono"
+                    className={`flex-1 border rounded-xl px-3 py-2 text-xs outline-none focus:border-[#F52B35] text-right font-mono ${tInput}`}
                   />
                   <button
                     type="button"
@@ -1949,14 +2218,13 @@ export const CustomerPortalModal: React.FC = () => {
                     onClick={async () => {
                       const cleaned = cleanSaudiPhone(editPhone);
                       if (!cleaned || cleaned.length < 10) {
-                        alert('يرجى كتابة رقم جوال سعودي صحيح يبدأ بـ 05');
+                        showToast('يرجى كتابة رقم جوال سعودي صحيح يبدأ بـ 05', 'error');
                         return;
                       }
                       setSavingPhone(true);
                       await updateProfile({ phone: cleaned });
                       setSavingPhone(false);
-                      setCarActionMsg({ text: 'تم حفظ رقم الجوال بنجاح!', type: 'success' });
-                      setTimeout(() => setCarActionMsg(null), 3000);
+                      showToast('تم حفظ رقم الجوال بنجاح!', 'success');
                     }}
                     className="px-3.5 py-2 bg-[#F52B35] hover:bg-[#D11C25] text-white font-bold text-xs rounded-xl transition-all cursor-pointer disabled:opacity-50 shrink-0"
                   >
@@ -1970,15 +2238,15 @@ export const CustomerPortalModal: React.FC = () => {
 
         {/* Action Message Banner */}
         {carActionMsg && (
-          <div className={`mx-3.5 sm:mx-5 mt-2 p-3 rounded-xl text-xs font-bold flex items-center gap-2 animate-fadeIn ${
+          <div className={`mx-3.5 sm:mx-5 mt-2 p-3 rounded-xl text-xs font-bold flex items-center gap-2 animate-fadeIn border ${
             carActionMsg.type === 'success' 
-              ? "bg-emerald-500/15 border border-emerald-500/30 text-emerald-300"
-              : "bg-red-500/15 border border-red-500/30 text-red-300"
+              ? (isDarkMode ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-300" : "bg-emerald-50 border-emerald-200 text-emerald-800")
+              : (isDarkMode ? "bg-red-500/15 border-red-500/30 text-red-300" : "bg-red-50 border-red-200 text-red-800")
           }`}>
             {carActionMsg.type === 'success' ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+              <CheckCircle2 className={`w-4 h-4 shrink-0 ${isDarkMode ? 'text-emerald-400' : 'text-emerald-600'}`} />
             ) : (
-              <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
+              <AlertCircle className={`w-4 h-4 shrink-0 ${isDarkMode ? 'text-red-400' : 'text-red-600'}`} />
             )}
             <span>{carActionMsg.text}</span>
           </div>
@@ -1994,26 +2262,29 @@ export const CustomerPortalModal: React.FC = () => {
           {/* ========================================================================= */}
           {activeTab === 'overview' && (
             <div className="space-y-4 animate-fadeIn">
-              {/* Hero Welcome Card: فزعة معك + مرحبًا ABDULAZIZ Sindi 👋 */}
+              {/* Hero Welcome Card */}
               <div className={`p-4 sm:p-6 rounded-2xl sm:rounded-3xl border relative overflow-hidden ${
                 isDarkMode 
                   ? 'bg-gradient-to-br from-[#141820] via-[#0E1117] to-[#0A0C10] border-white/10 shadow-xl' 
-                  : 'bg-gradient-to-br from-white via-red-50/30 to-white border-gray-200 shadow-md'
+                  : 'bg-gradient-to-br from-white via-red-50/40 to-white border-gray-200 shadow-sm'
               }`}>
-                {/* Background red ambient glow */}
                 <div className="absolute top-0 right-0 w-44 h-44 bg-[#F52B35]/15 rounded-full blur-3xl pointer-events-none" />
 
                 <div className="relative z-10 space-y-3">
-                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#F52B35]/15 border border-[#F52B35]/30 text-[#FF414A] text-xs font-bold">
+                  <div className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-xs font-bold ${
+                    isDarkMode
+                      ? 'bg-[#F52B35]/15 border-[#F52B35]/30 text-[#FF414A]'
+                      : 'bg-red-50 border-red-200 text-red-700'
+                  }`}>
                     <Sparkles className="w-3.5 h-3.5" />
                     <span>dr.fix معك</span>
                   </div>
 
                   <div>
-                    <h2 className="text-lg sm:text-2xl font-display font-black tracking-tight flex items-center gap-2 flex-wrap">
+                    <h2 className={`text-lg sm:text-2xl font-display font-black tracking-tight flex items-center gap-2 flex-wrap ${tText}`}>
                       <span>مرحبًا {customer.name || 'عميلنا العزيز'} 👋</span>
                     </h2>
-                    <p className={`text-xs sm:text-sm mt-1 leading-relaxed ${isDarkMode ? 'text-gray-300' : 'text-gray-600'}`}>
+                    <p className={`text-xs sm:text-sm mt-1 leading-relaxed ${tSub}`}>
                       متابعة تلقائية وآمنة لطلباتك، مع إشعارات مباشرة وتفاصيل الصيانة في حساب واحد.
                     </p>
                   </div>
@@ -2031,65 +2302,76 @@ export const CustomerPortalModal: React.FC = () => {
                 </div>
               </div>
 
-              {/* Stats Grid: طلبات نشطة | طلبات مكتملة | إجمالي الخدمات */}
-              <div className="grid grid-cols-3 gap-2.5 sm:gap-3.5">
-                {/* 1. طلبات نشطة */}
-                <div 
-                  onClick={() => setActiveTab('bookings')}
-                  className={`p-3 sm:p-4 rounded-2xl border text-center transition-all cursor-pointer group hover:scale-[1.02] ${
-                    isDarkMode ? 'bg-black/40 border-white/10 hover:border-[#F52B35]/40' : 'bg-white border-gray-200 hover:border-[#F52B35]/40 shadow-sm'
-                  }`}
-                >
-                  <div className="flex items-center justify-center gap-1 text-xs font-bold text-gray-400 mb-1">
-                    <span>طلبات نشطة</span>
-                    {activeBookings.length > 0 && (
-                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
-                    )}
-                  </div>
-                  <div className="text-xl sm:text-3xl font-black text-[#F52B35] font-mono">
-                    {activeBookings.length}
-                  </div>
+              {/* Stats Grid: Skeleton while initial fetch runs to avoid flashing zeros */}
+              {isInitialLoading ? (
+                <div className="grid grid-cols-3 gap-2.5 sm:gap-3.5" aria-busy="true" aria-label="جاري تحميل الإحصائيات">
+                  {[0, 1, 2].map((i) => (
+                    <div key={i} className={`p-3 sm:p-4 rounded-2xl border text-center space-y-2 animate-pulse ${tCard}`}>
+                      <div className={`h-3 w-16 mx-auto rounded ${isDarkMode ? 'bg-white/10' : 'bg-gray-200'}`} />
+                      <div className={`h-7 w-10 mx-auto rounded ${isDarkMode ? 'bg-white/15' : 'bg-gray-300'}`} />
+                    </div>
+                  ))}
                 </div>
+              ) : (
+                <div className="grid grid-cols-3 gap-2.5 sm:gap-3.5">
+                  {/* 1. طلبات نشطة */}
+                  <div 
+                    onClick={() => setActiveTab('bookings')}
+                    className={`p-3 sm:p-4 rounded-2xl border text-center transition-all cursor-pointer group hover:scale-[1.02] ${
+                      isDarkMode ? 'bg-black/40 border-white/10 hover:border-[#F52B35]/40' : 'bg-white border-gray-200 hover:border-[#F52B35]/50 shadow-sm'
+                    }`}
+                  >
+                    <div className={`flex items-center justify-center gap-1 text-xs font-bold mb-1 ${tMuted}`}>
+                      <span>طلبات نشطة</span>
+                      {activeBookings.length > 0 && (
+                        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
+                      )}
+                    </div>
+                    <div className="text-xl sm:text-3xl font-black text-[#F52B35] font-mono">
+                      {activeBookings.length}
+                    </div>
+                  </div>
 
-                {/* 2. طلبات مكتملة */}
-                <div 
-                  onClick={() => setActiveTab('bookings')}
-                  className={`p-3 sm:p-4 rounded-2xl border text-center transition-all cursor-pointer group hover:scale-[1.02] ${
-                    isDarkMode ? 'bg-black/40 border-white/10 hover:border-emerald-500/40' : 'bg-white border-gray-200 hover:border-emerald-500/40 shadow-sm'
-                  }`}
-                >
-                  <div className="text-xs font-bold text-gray-400 mb-1">
-                    طلبات مكتملة
+                  {/* 2. طلبات مكتملة */}
+                  <div 
+                    onClick={() => setActiveTab('bookings')}
+                    className={`p-3 sm:p-4 rounded-2xl border text-center transition-all cursor-pointer group hover:scale-[1.02] ${
+                      isDarkMode ? 'bg-black/40 border-white/10 hover:border-emerald-500/40' : 'bg-white border-gray-200 hover:border-emerald-500/50 shadow-sm'
+                    }`}
+                  >
+                    <div className={`text-xs font-bold mb-1 ${tMuted}`}>
+                      طلبات مكتملة
+                    </div>
+                    <div className={`text-xl sm:text-3xl font-black font-mono ${isDarkMode ? 'text-emerald-400' : 'text-emerald-600'}`}>
+                      {completedBookings.length}
+                    </div>
                   </div>
-                  <div className="text-xl sm:text-3xl font-black text-emerald-400 font-mono">
-                    {completedBookings.length}
-                  </div>
-                </div>
 
-                {/* 3. إجمالي الخدمات */}
-                <div 
-                  onClick={() => setActiveTab('bookings')}
-                  className={`p-3 sm:p-4 rounded-2xl border text-center transition-all cursor-pointer group hover:scale-[1.02] ${
-                    isDarkMode ? 'bg-black/40 border-white/10 hover:border-blue-500/40' : 'bg-white border-gray-200 hover:border-blue-500/40 shadow-sm'
-                  }`}
-                >
-                  <div className="text-xs font-bold text-gray-400 mb-1">
-                    إجمالي الخدمات
-                  </div>
-                  <div className="text-xl sm:text-3xl font-black text-blue-400 font-mono">
-                    {totalServices}
+                  {/* 3. إجمالي الخدمات */}
+                  <div 
+                    onClick={() => setActiveTab('bookings')}
+                    className={`p-3 sm:p-4 rounded-2xl border text-center transition-all cursor-pointer group hover:scale-[1.02] ${
+                      isDarkMode ? 'bg-black/40 border-white/10 hover:border-blue-500/40' : 'bg-white border-gray-200 hover:border-blue-500/50 shadow-sm'
+                    }`}
+                  >
+                    <div className={`text-xs font-bold mb-1 ${tMuted}`}>
+                      إجمالي الخدمات
+                    </div>
+                    <div className={`text-xl sm:text-3xl font-black font-mono ${isDarkMode ? 'text-blue-400' : 'text-blue-600'}`}>
+                      {totalServices}
+                    </div>
                   </div>
                 </div>
-              </div>
+              )}
 
               {/* Active Request Live Section */}
               <div className="space-y-2 pt-1">
                 <div className="flex items-center justify-between text-xs font-bold">
-                  <span className="flex items-center gap-1.5 text-gray-400">
+                  <span className={`flex items-center gap-1.5 ${tMuted}`}>
                     <Activity className="w-4 h-4 text-[#F52B35]" />
                     <span>متابعة الطلب المباشر</span>
                   </span>
-                  {activeBookings.length > 0 && (
+                  {!isInitialLoading && activeBookings.length > 0 && (
                     <button
                       type="button"
                       onClick={() => setActiveTab('bookings')}
@@ -2100,19 +2382,28 @@ export const CustomerPortalModal: React.FC = () => {
                   )}
                 </div>
 
-                {/* Condition: No active request VS Active request exists */}
-                {!latestActiveBooking ? (
-                  <div className={`p-6 sm:p-8 rounded-2xl border text-center space-y-3 ${
-                    isDarkMode ? 'bg-black/30 border-white/10' : 'bg-white border-gray-200 shadow-sm'
-                  }`}>
-                    <div className="w-12 h-12 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-center text-gray-500 mx-auto">
-                      <Clock className="w-6 h-6 text-gray-400" />
+                {/* Loading Skeleton / No active request / Active request */}
+                {isInitialLoading ? (
+                  <div className={`p-5 rounded-2xl border space-y-3 animate-pulse ${tCard}`}>
+                    <div className="flex items-center justify-between">
+                      <div className={`h-4 w-36 rounded ${isDarkMode ? 'bg-white/10' : 'bg-gray-200'}`} />
+                      <div className={`h-6 w-24 rounded-full ${isDarkMode ? 'bg-white/10' : 'bg-gray-200'}`} />
+                    </div>
+                    <div className={`h-14 w-full rounded-xl ${isDarkMode ? 'bg-white/5' : 'bg-gray-100'}`} />
+                    <p className={`text-xs text-center ${tMuted}`}>جاري تحميل أحدث طلباتك من حسابك...</p>
+                  </div>
+                ) : !latestActiveBooking ? (
+                  <div className={`p-6 sm:p-8 rounded-2xl border text-center space-y-3 ${tCard}`}>
+                    <div className={`w-12 h-12 rounded-2xl border flex items-center justify-center mx-auto ${
+                      isDarkMode ? 'bg-white/5 border-white/10 text-gray-400' : 'bg-gray-100 border-gray-200 text-gray-500'
+                    }`}>
+                      <Clock className="w-6 h-6" />
                     </div>
                     <div>
-                      <h4 className="font-bold text-sm sm:text-base">
+                      <h4 className={`font-bold text-sm sm:text-base ${tText}`}>
                         لا يوجد طلب نشط الآن
                       </h4>
-                      <p className={`text-xs mt-1 max-w-md mx-auto leading-relaxed ${isDarkMode ? 'text-gray-400' : 'text-gray-500'}`}>
+                      <p className={`text-xs mt-1 max-w-md mx-auto leading-relaxed ${tMuted}`}>
                         عند حاجتك للصيانة، أرسل طلبًا جديدًا وسنحفظه تلقائيًا في حسابك.
                       </p>
                     </div>
@@ -2128,7 +2419,7 @@ export const CustomerPortalModal: React.FC = () => {
                 ) : (
                   // Active Request Live Tracking Card
                   <div className={`p-4 sm:p-5 rounded-2xl border transition-all space-y-3.5 ${
-                    isDarkMode ? 'bg-black/50 border-[#F52B35]/40 shadow-lg shadow-[#F52B35]/5' : 'bg-white border-[#F52B35]/40 shadow-md'
+                    isDarkMode ? 'bg-black/50 border-[#F52B35]/40 shadow-lg shadow-[#F52B35]/5' : 'bg-white border-red-200 shadow-md'
                   }`}>
                     {(() => {
                       const stInfo = getStatusDetails(latestActiveBooking.status);
@@ -2136,18 +2427,18 @@ export const CustomerPortalModal: React.FC = () => {
 
                       return (
                         <>
-                          <div className="flex items-start justify-between gap-2 border-b border-white/10 pb-2.5">
+                          <div className={`flex items-start justify-between gap-2 border-b pb-2.5 ${tDivider}`}>
                             <div>
                               <div className="flex items-center gap-2">
                                 <span className="px-2 py-0.5 rounded bg-[#F52B35] text-white text-[10px] font-black uppercase">
                                   طلب مباشر
                                 </span>
-                                <span className="text-xs font-mono font-bold text-gray-300">
+                                <span className={`text-xs font-mono font-bold ${tSub}`}>
                                   {bookingCode}
                                 </span>
                               </div>
-                              <h5 className="font-bold text-sm sm:text-base text-white mt-1">
-                                {latestActiveBooking.carModel || 'صيانة سيارة'}
+                              <h5 className={`font-bold text-sm sm:text-base mt-1 ${tText}`}>
+                                {latestActiveBooking.carMake ? `${latestActiveBooking.carMake} ` : ''}{latestActiveBooking.carModel || 'صيانة سيارة'} {latestActiveBooking.carYear ? `(${latestActiveBooking.carYear})` : ''}
                               </h5>
                               <span className="text-xs text-[#F52B35] font-semibold">
                                 {latestActiveBooking.serviceType}
@@ -2160,14 +2451,14 @@ export const CustomerPortalModal: React.FC = () => {
                           </div>
 
                           {/* 5-Step Progress */}
-                          <div className="bg-black/40 p-3 rounded-xl border border-white/5 space-y-2">
+                          <div className={`p-3 rounded-xl border space-y-2 ${tInnerPanel}`}>
                             <div className="flex items-center justify-between text-[11px] font-bold">
-                              <span className="text-gray-400">مرحلة العمل:</span>
-                              <span className="text-white font-medium">{stInfo.label}</span>
+                              <span className={tMuted}>مرحلة العمل:</span>
+                              <span className={`font-medium ${tText}`}>{stInfo.label}</span>
                             </div>
 
                             <div className="relative flex items-center justify-between pt-1 pb-1">
-                              <div className="absolute top-1/2 left-4 right-4 -translate-y-1/2 h-1 bg-white/10 -z-0" />
+                              <div className={`absolute top-1/2 left-4 right-4 -translate-y-1/2 h-1 -z-0 ${isDarkMode ? 'bg-white/10' : 'bg-gray-200'}`} />
                               <div 
                                 className="absolute top-1/2 right-4 -translate-y-1/2 h-1 bg-gradient-to-l from-[#F52B35] to-emerald-500 transition-all duration-700 -z-0"
                                 style={{
@@ -2190,11 +2481,11 @@ export const CustomerPortalModal: React.FC = () => {
                                 return (
                                   <div key={st.step} className="relative z-10 flex flex-col items-center gap-1">
                                     <div className={`w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-bold transition-all ${
-                                      isDone ? 'bg-emerald-500 text-black' : isCurrent ? 'bg-[#F52B35] text-white ring-2 ring-[#F52B35]/40 animate-pulse' : 'bg-neutral-800 text-gray-500'
+                                      isDone ? 'bg-emerald-500 text-white' : isCurrent ? 'bg-[#F52B35] text-white ring-2 ring-[#F52B35]/40 animate-pulse' : (isDarkMode ? 'bg-neutral-800 text-gray-500' : 'bg-gray-200 text-gray-600')
                                     }`}>
                                       {isDone ? '✓' : st.step}
                                     </div>
-                                    <span className={`text-[9px] font-bold ${isCurrent ? 'text-[#F52B35]' : 'text-gray-400'}`}>
+                                    <span className={`text-[9px] font-bold ${isCurrent ? 'text-[#F52B35]' : tMuted}`}>
                                       {st.title}
                                     </span>
                                   </div>
@@ -2207,7 +2498,7 @@ export const CustomerPortalModal: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => setActiveTab('bookings')}
-                              className="text-xs text-gray-300 hover:text-white font-bold flex items-center gap-1 cursor-pointer"
+                              className={`text-xs font-bold flex items-center gap-1 cursor-pointer ${isDarkMode ? 'text-gray-300 hover:text-white' : 'text-gray-700 hover:text-black'}`}
                             >
                               <span>تفاصيل كرت الصيانة</span>
                               <ChevronLeft className="w-3.5 h-3.5" />
@@ -2233,11 +2524,9 @@ export const CustomerPortalModal: React.FC = () => {
               </div>
 
               {/* Registered Cars Quick Card */}
-              <div className={`p-4 rounded-2xl border space-y-3 ${
-                isDarkMode ? 'bg-black/30 border-white/10' : 'bg-white border-gray-200 shadow-sm'
-              }`}>
+              <div className={`p-4 rounded-2xl border space-y-3 ${tCard}`}>
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-gray-400 flex items-center gap-1.5">
+                  <span className={`text-xs font-bold flex items-center gap-1.5 ${tMuted}`}>
                     <Car className="w-4 h-4 text-[#F52B35]" />
                     <span>سياراتي المسجلة ({customer.cars?.length || 0})</span>
                   </span>
@@ -2251,16 +2540,16 @@ export const CustomerPortalModal: React.FC = () => {
                 </div>
 
                 {(!customer.cars || customer.cars.length === 0) ? (
-                  <p className="text-xs text-gray-400 py-1">
+                  <p className={`text-xs py-1 ${tMuted}`}>
                     لم تقم بإضافة سيارة بعد. يمكنك إضافتها لحجز الصيانة بنقرة واحدة!
                   </p>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {customer.cars.slice(0, 2).map(c => (
-                      <div key={c.id} className="p-2.5 rounded-xl bg-white/5 border border-white/10 flex items-center justify-between">
+                      <div key={c.id} className={`p-2.5 rounded-xl border flex items-center justify-between ${isDarkMode ? 'bg-white/5 border-white/10' : 'bg-gray-50 border-gray-200'}`}>
                         <div className="min-w-0">
-                          <div className="text-xs font-bold text-white truncate">{c.make} {c.model}</div>
-                          <div className="text-[10px] text-gray-400">{c.year} {c.plateNumber ? `• ${c.plateNumber}` : ''}</div>
+                          <div className={`text-xs font-bold truncate ${tText}`}>{c.make} {c.model}</div>
+                          <div className={`text-[10px] ${tMuted}`}>{c.year} {c.plateNumber ? `• ${c.plateNumber}` : ''}</div>
                         </div>
                         <button
                           type="button"
@@ -2268,7 +2557,11 @@ export const CustomerPortalModal: React.FC = () => {
                             setNewReqCarModel(`${c.make} ${c.model} (${c.year})`);
                             setActiveTab('new_booking');
                           }}
-                          className="px-2.5 py-1 rounded-lg bg-[#F52B35]/20 hover:bg-[#F52B35] text-[#FF414A] hover:text-white text-[10px] font-bold transition-colors cursor-pointer shrink-0"
+                          className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-colors cursor-pointer shrink-0 ${
+                            isDarkMode
+                              ? 'bg-[#F52B35]/20 hover:bg-[#F52B35] text-[#FF414A] hover:text-white'
+                              : 'bg-red-50 hover:bg-[#F52B35] text-red-700 hover:text-white border border-red-200'
+                          }`}
                         >
                           طلب صيانة
                         </button>
@@ -2287,11 +2580,11 @@ export const CustomerPortalModal: React.FC = () => {
             <div className="space-y-4 animate-fadeIn">
               <div className="flex items-center justify-between">
                 <div>
-                  <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                  <h4 className={`text-sm font-bold flex items-center gap-2 ${tText}`}>
                     <span>طلبات الصيانة وكروت المتابعة</span>
                     <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
                   </h4>
-                  <p className="text-xs text-gray-400">متابعة مراحل الصيانة وتقارير الفحص المعتمدة</p>
+                  <p className={`text-xs ${tMuted}`}>متابعة مراحل الصيانة، تعديل الموعد، وتقارير الفحص المعتمدة</p>
                 </div>
                 <button
                   type="button"
@@ -2303,16 +2596,23 @@ export const CustomerPortalModal: React.FC = () => {
                 </button>
               </div>
 
-              {loadingBookings ? (
-                <div className="text-center py-12">
-                  <div className="inline-block w-8 h-8 border-2 border-[#F52B35] border-t-transparent rounded-full animate-spin mb-2" />
-                  <p className="text-xs text-gray-400">جاري تحميل طلبات الصيانة وتحديثات الفني...</p>
+              {isInitialLoading ? (
+                <div className="space-y-3" aria-busy="true">
+                  {[0, 1].map((idx) => (
+                    <div key={idx} className={`p-5 rounded-2xl border space-y-3 animate-pulse ${tCard}`}>
+                      <div className="flex items-center justify-between">
+                        <div className={`h-4 w-40 rounded ${isDarkMode ? 'bg-white/10' : 'bg-gray-200'}`} />
+                        <div className={`h-6 w-24 rounded-full ${isDarkMode ? 'bg-white/10' : 'bg-gray-200'}`} />
+                      </div>
+                      <div className={`h-20 w-full rounded-xl ${isDarkMode ? 'bg-white/5' : 'bg-gray-100'}`} />
+                    </div>
+                  ))}
                 </div>
               ) : myBookings.length === 0 ? (
-                <div className="text-center py-10 bg-black/30 border border-white/5 rounded-2xl p-6 space-y-3">
+                <div className={`text-center py-10 border rounded-2xl p-6 space-y-3 ${tCard}`}>
                   <FileText className="w-12 h-12 text-[#F52B35]/60 mx-auto opacity-70" />
-                  <h5 className="font-bold text-sm text-white">لا توجد طلبات سابقة في حسابك</h5>
-                  <p className="text-xs text-gray-400 max-w-md mx-auto leading-relaxed">
+                  <h5 className={`font-bold text-sm ${tText}`}>لا توجد طلبات سابقة في حسابك</h5>
+                  <p className={`text-xs max-w-md mx-auto leading-relaxed ${tMuted}`}>
                     عند إرسال طلب صيانة جديد سيظهر هنا كرت الصيانة الإلكتروني لمتابعة كافة المراحل لحظة بلحظة.
                   </p>
                   <button
@@ -2329,26 +2629,35 @@ export const CustomerPortalModal: React.FC = () => {
                   {myBookings.map((b) => {
                     const statusInfo = getStatusDetails(b.status);
                     const bookingCode = b.bookingId || `#${b.id.slice(0, 7).toUpperCase()}`;
+                    const canModify = ['new', 'pending', 'accepted'].includes(String(b.status || '').toLowerCase());
+                    const isUpdatingThis = updatingBookingId === b.id;
+                    const formattedServiceDate = b.serviceDate
+                      ? (typeof b.serviceDate === 'string'
+                          ? b.serviceDate.slice(0, 10)
+                          : new Date((b.serviceDate as any)?.toMillis ? (b.serviceDate as any).toMillis() : b.serviceDate).toLocaleDateString('ar-SA'))
+                      : 'موعد فوري';
 
                     return (
                       <div 
                         key={b.id} 
-                        className={`p-4 sm:p-5 rounded-2xl border ${
-                          statusInfo.isLive ? 'border-[#F52B35]/40 shadow-xl shadow-[#F52B35]/5 bg-black/50' : 'border-white/10 bg-black/30'
-                        } transition-all space-y-4`}
+                        className={`p-4 sm:p-5 rounded-2xl border transition-all space-y-4 ${
+                          statusInfo.isLive
+                            ? (isDarkMode ? 'border-[#F52B35]/40 shadow-xl shadow-[#F52B35]/5 bg-black/50' : 'border-red-200 shadow-md bg-white')
+                            : tCard
+                        }`}
                       >
                         {/* Card Header */}
-                        <div className="flex items-start justify-between gap-2 border-b border-white/10 pb-3">
+                        <div className={`flex items-start justify-between gap-2 border-b pb-3 ${tDivider}`}>
                           <div>
                             <div className="flex items-center gap-2">
                               <span className="px-2 py-0.5 rounded-md bg-[#F52B35] text-white text-[10px] font-black uppercase tracking-wider">
                                 كرت صيانة
                               </span>
-                              <span className="text-xs font-mono font-bold text-gray-300">
+                              <span className={`text-xs font-mono font-bold ${tSub}`}>
                                 {bookingCode}
                               </span>
                             </div>
-                            <h5 className="font-bold text-base text-white mt-1">
+                            <h5 className={`font-bold text-base mt-1 ${tText}`}>
                               {b.carMake || ''} {b.carModel || 'صيانة سيارة'} {b.carYear ? `(${b.carYear})` : ''}
                             </h5>
                           </div>
@@ -2365,14 +2674,14 @@ export const CustomerPortalModal: React.FC = () => {
                         </div>
 
                         {/* Visual 5-Step Pipeline Progress Tracker */}
-                        <div className="bg-black/60 p-3 sm:p-4 rounded-xl border border-white/5 space-y-3">
+                        <div className={`p-3 sm:p-4 rounded-xl border space-y-3 ${tInnerPanel}`}>
                           <div className="flex items-center justify-between text-[11px] font-bold">
-                            <span className="text-gray-400">مراحل إنجاز الصيانة:</span>
-                            <span className="text-white font-medium">{statusInfo.label}</span>
+                            <span className={tMuted}>مراحل إنجاز الصيانة:</span>
+                            <span className={`font-medium ${tText}`}>{statusInfo.label}</span>
                           </div>
 
                           <div className="relative flex items-center justify-between pt-1 pb-1">
-                            <div className="absolute top-1/2 left-4 right-4 -translate-y-1/2 h-1 bg-white/10 -z-0" />
+                            <div className={`absolute top-1/2 left-4 right-4 -translate-y-1/2 h-1 -z-0 ${isDarkMode ? 'bg-white/10' : 'bg-gray-200'}`} />
                             <div 
                               className="absolute top-1/2 right-4 -translate-y-1/2 h-1 bg-gradient-to-l from-[#F52B35] to-emerald-500 transition-all duration-700 -z-0"
                               style={{
@@ -2399,15 +2708,15 @@ export const CustomerPortalModal: React.FC = () => {
                                 <div key={st.step} className="relative z-10 flex flex-col items-center gap-1">
                                   <div className={`w-8 h-8 rounded-full flex items-center justify-center transition-all ${
                                     isDone 
-                                      ? 'bg-emerald-500 text-black font-bold shadow-md shadow-emerald-500/20' 
+                                      ? 'bg-emerald-500 text-white font-bold shadow-md shadow-emerald-500/20' 
                                       : isCurrent
                                       ? 'bg-[#F52B35] text-white ring-4 ring-[#F52B35]/30 shadow-lg shadow-[#F52B35]/40 animate-pulse'
-                                      : 'bg-neutral-800 text-gray-400 border border-white/10'
+                                      : (isDarkMode ? 'bg-neutral-800 text-gray-400 border border-white/10' : 'bg-white text-gray-500 border border-gray-300')
                                   }`}>
                                     {isDone ? <Check className="w-4 h-4" /> : <Icon className="w-3.5 h-3.5" />}
                                   </div>
                                   <span className={`text-[10px] font-bold ${
-                                    isCurrent ? 'text-[#F52B35] font-black' : isDone ? 'text-emerald-400' : 'text-gray-400'
+                                    isCurrent ? 'text-[#F52B35] font-black' : isDone ? (isDarkMode ? 'text-emerald-400' : 'text-emerald-700') : tMuted
                                   }`}>
                                     {st.title}
                                   </span>
@@ -2416,49 +2725,138 @@ export const CustomerPortalModal: React.FC = () => {
                             })}
                           </div>
 
-                          <div className="p-3 rounded-xl border text-xs leading-relaxed flex items-start gap-2.5 bg-white/5 border-white/10 text-gray-300">
+                          <div className={`p-3 rounded-xl border text-xs leading-relaxed flex items-start gap-2.5 ${
+                            isDarkMode ? 'bg-white/5 border-white/10 text-gray-300' : 'bg-white border-gray-200 text-gray-700'
+                          }`}>
                             <Sparkles className="w-4 h-4 shrink-0 mt-0.5 text-[#F52B35]" />
                             <div className="flex-1">
-                              <p className="font-bold text-[11px] mb-0.5">تحديث مباشر من فني DR.FIX:</p>
+                              <p className={`font-bold text-[11px] mb-0.5 ${tText}`}>تحديث مباشر من فني DR.FIX:</p>
                               <p className="text-[11px] opacity-90">{statusInfo.desc}</p>
                             </div>
                           </div>
                         </div>
 
                         {/* Card Specifications Grid */}
-                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 bg-black/30 p-3 rounded-xl border border-white/5 text-[11px]">
+                        <div className={`grid grid-cols-2 sm:grid-cols-3 gap-2.5 p-3 rounded-xl border text-[11px] ${tSoftCard}`}>
                           <div>
-                            <span className="text-gray-400 block text-[10px]">نوع الخدمة:</span>
+                            <span className={`${tMuted} block text-[10px]`}>نوع الخدمة:</span>
                             <span className="font-bold text-[#F52B35]">{b.serviceType || 'صيانة متنقلة'}</span>
                           </div>
                           <div>
-                            <span className="text-gray-400 block text-[10px]">الموقع / الحي:</span>
-                            <span className="font-bold text-white flex items-center gap-1">
+                            <span className={`${tMuted} block text-[10px]`}>الموقع / الحي:</span>
+                            <span className={`font-bold flex items-center gap-1 ${tText}`}>
                               <MapPin className="w-3 h-3 text-[#F52B35] shrink-0" />
-                              {b.location || 'جدة'}
+                              <span>{b.location || 'جدة'}</span>
                             </span>
                           </div>
                           <div>
-                            <span className="text-gray-400 block text-[10px]">موعد الصيانة:</span>
-                            <span className="font-bold text-gray-200 flex items-center gap-1">
-                              <Clock className="w-3 h-3 text-gray-400 shrink-0" />
-                              {b.serviceDate ? (typeof b.serviceDate === 'string' ? b.serviceDate : new Date(b.serviceDate?.toMillis ? b.serviceDate.toMillis() : b.serviceDate).toLocaleDateString('ar-SA')) : 'موعد فوري'}
+                            <span className={`${tMuted} block text-[10px]`}>موعد الصيانة:</span>
+                            <span className={`font-bold flex items-center gap-1 ${tSub}`}>
+                              <Clock className={`w-3 h-3 shrink-0 ${tMuted}`} />
+                              <span>
+                                {formattedServiceDate}
+                                {(b as any).serviceTimeSlot ? ` — ${(b as any).serviceTimeSlot}` : ''}
+                              </span>
                             </span>
                           </div>
                           <div>
-                            <span className="text-gray-400 block text-[10px]">هاتف التواصل:</span>
-                            <span className="font-bold text-gray-300 font-mono" dir="ltr">{b.customerPhone}</span>
+                            <span className={`${tMuted} block text-[10px]`}>هاتف التواصل:</span>
+                            <span className={`font-bold font-mono ${tSub}`} dir="ltr">{b.customerPhone}</span>
                           </div>
                           {b.notes && (
-                            <div className="col-span-2 sm:col-span-1">
-                              <span className="text-gray-400 block text-[10px]">ملاحظات الفحص:</span>
-                              <span className="text-gray-300 truncate block" title={b.notes}>{b.notes}</span>
+                            <div className="col-span-2">
+                              <span className={`${tMuted} block text-[10px]`}>ملاحظات ووصف المشكلة:</span>
+                              <span className={`${tSub} block whitespace-pre-wrap break-words leading-relaxed`}>{b.notes}</span>
                             </div>
                           )}
                         </div>
 
                         {/* Customer Visual Inspection & Progress Report */}
-                        <CustomerVisualReport record={b} />
+                        <CustomerVisualReport record={b} isDarkMode={isDarkMode} />
+
+                        {/* Inline Reschedule Form */}
+                        {rescheduleBookingId === b.id && (
+                          <form
+                            onSubmit={(e) => handleRescheduleBooking(e, b)}
+                            className={`p-3.5 rounded-xl border space-y-3 animate-fadeIn ${
+                              isDarkMode ? 'bg-blue-500/10 border-blue-500/30' : 'bg-blue-50 border-blue-200'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className={`text-xs font-bold flex items-center gap-1.5 ${isDarkMode ? 'text-blue-300' : 'text-blue-900'}`}>
+                                <Calendar className="w-3.5 h-3.5" />
+                                <span>تعديل موعد الصيانة</span>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setRescheduleBookingId(null)}
+                                className={`text-xs font-bold cursor-pointer ${tMuted}`}
+                              >
+                                إلغاء
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                              <div>
+                                <label className={`text-[11px] font-bold block mb-1 ${tSub}`}>التاريخ الجديد *</label>
+                                <input
+                                  type="date"
+                                  required
+                                  min={new Date().toISOString().split('T')[0]}
+                                  value={rescheduleDate}
+                                  onChange={(e) => setRescheduleDate(e.target.value)}
+                                  className={`w-full border rounded-xl px-3 py-2 text-xs outline-none focus:border-[#F52B35] ${tInput}`}
+                                />
+                              </div>
+                              <div>
+                                <label className={`text-[11px] font-bold block mb-1 ${tSub}`}>الفترة المفضلة</label>
+                                <select
+                                  value={rescheduleSlot}
+                                  onChange={(e) => setRescheduleSlot(e.target.value)}
+                                  className={`w-full border rounded-xl px-3 py-2 text-xs outline-none focus:border-[#F52B35] ${tInput}`}
+                                >
+                                  {PREFERRED_TIME_PERIODS.map((slot) => (
+                                    <option key={slot} value={slot}>{slot}</option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
+                            <button
+                              type="submit"
+                              disabled={isUpdatingThis}
+                              className="w-full py-2 bg-[#F52B35] hover:bg-[#D11C25] text-white font-bold text-xs rounded-xl transition-all cursor-pointer disabled:opacity-50"
+                            >
+                              {isUpdatingThis ? 'جاري حفظ الموعد...' : 'حفظ الموعد الجديد'}
+                            </button>
+                          </form>
+                        )}
+
+                        {/* Inline Cancel Confirmation */}
+                        {confirmCancelBookingId === b.id && (
+                          <div className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 animate-fadeIn ${
+                            isDarkMode ? 'bg-red-500/10 border-red-500/30 text-red-200' : 'bg-red-50 border-red-200 text-red-900'
+                          }`}>
+                            <span className="text-xs font-bold">هل أنت متأكد من إلغاء هذا الطلب؟</span>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={isUpdatingThis}
+                                onClick={() => handleCancelBooking(b)}
+                                className="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-lg text-xs font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                {isUpdatingThis ? 'جاري الإلغاء...' : 'نعم، إلغاء الطلب'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmCancelBookingId(null)}
+                                className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                                  isDarkMode ? 'bg-white/10 text-gray-200' : 'bg-white border border-gray-300 text-gray-700'
+                                }`}
+                              >
+                                تراجع
+                              </button>
+                            </div>
+                          </div>
+                        )}
 
                         {/* Interactive Quick Action Buttons */}
                         <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -2476,12 +2874,58 @@ export const CustomerPortalModal: React.FC = () => {
 
                           <a
                             href="tel:0546870807"
-                            className="py-2 px-3 bg-white/10 hover:bg-white/15 border border-white/15 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all active:scale-95"
+                            className={`py-2 px-3 border rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all active:scale-95 ${
+                              isDarkMode
+                                ? 'bg-white/10 hover:bg-white/15 border-white/15 text-white'
+                                : 'bg-gray-100 hover:bg-gray-200 border-gray-300 text-gray-900'
+                            }`}
                             title="اتصال هاتفي مباشر"
                           >
                             <Phone className="w-3.5 h-3.5 text-[#F52B35]" />
                             <span className="hidden sm:inline">اتصال مباشر</span>
                           </a>
+
+                          {canModify && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConfirmCancelBookingId(null);
+                                  setRescheduleBookingId(rescheduleBookingId === b.id ? null : b.id);
+                                  setRescheduleDate(
+                                    typeof b.serviceDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(b.serviceDate)
+                                      ? b.serviceDate.slice(0, 10)
+                                      : new Date().toISOString().split('T')[0]
+                                  );
+                                  setRescheduleSlot((b as any).serviceTimeSlot || 'أقرب وقت متاح');
+                                }}
+                                className={`py-2 px-3 border rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 ${
+                                  isDarkMode
+                                    ? 'bg-blue-500/15 hover:bg-blue-500/25 border-blue-500/30 text-blue-300'
+                                    : 'bg-blue-50 hover:bg-blue-100 border-blue-200 text-blue-800'
+                                }`}
+                              >
+                                <Calendar className="w-3.5 h-3.5" />
+                                <span>تعديل الموعد</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRescheduleBookingId(null);
+                                  setConfirmCancelBookingId(confirmCancelBookingId === b.id ? null : b.id);
+                                }}
+                                className={`py-2 px-3 border rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 ${
+                                  isDarkMode
+                                    ? 'bg-red-500/10 hover:bg-red-500/20 border-red-500/30 text-red-300'
+                                    : 'bg-red-50 hover:bg-red-100 border-red-200 text-red-700'
+                                }`}
+                              >
+                                <X className="w-3.5 h-3.5" />
+                                <span>إلغاء الطلب</span>
+                              </button>
+                            </>
+                          )}
                         </div>
                       </div>
                     );
@@ -2497,38 +2941,44 @@ export const CustomerPortalModal: React.FC = () => {
           {activeTab === 'new_booking' && (
             <div className="space-y-4 animate-fadeIn">
               <div>
-                <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                <h4 className={`text-sm font-bold flex items-center gap-2 ${tText}`}>
                   <PlusCircle className="w-4 h-4 text-[#F52B35]" />
                   <span>طلب صيانة جديد ومباشر</span>
                 </h4>
-                <p className="text-xs text-gray-400 mt-0.5">
+                <p className={`text-xs mt-0.5 ${tMuted}`}>
                   أرسل طلبك وسنحفظه تلقائياً في حسابك ونربطك فوراً بالفني الميداني في جدة
                 </p>
               </div>
 
               {newReqSuccess ? (
-                <div className="p-8 text-center rounded-2xl bg-emerald-500/15 border border-emerald-500/30 space-y-3 animate-fadeIn">
-                  <div className="w-12 h-12 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center mx-auto">
+                <div className={`p-8 text-center rounded-2xl border space-y-3 animate-fadeIn ${
+                  isDarkMode ? 'bg-emerald-500/15 border-emerald-500/30' : 'bg-emerald-50 border-emerald-200'
+                }`}>
+                  <div className={`w-12 h-12 rounded-full flex items-center justify-center mx-auto ${
+                    isDarkMode ? 'bg-emerald-500/20 text-emerald-400' : 'bg-emerald-100 text-emerald-700'
+                  }`}>
                     <CheckCircle2 className="w-6 h-6" />
                   </div>
-                  <h4 className="font-bold text-base text-white">تم إرسال طلب الصيانة بنجاح!</h4>
-                  <p className="text-xs text-emerald-300">
+                  <h4 className={`font-bold text-base ${tText}`}>تم إرسال طلب الصيانة بنجاح!</h4>
+                  <p className={`text-xs ${isDarkMode ? 'text-emerald-300' : 'text-emerald-800'}`}>
                     تم إنشاء كرت الصيانة الإلكتروني وحفظه في حسابك. جاري تحويلك إلى قائمة الطلبات...
                   </p>
                 </div>
               ) : !customer.cars || customer.cars.length === 0 ? (
-                <div className="p-6 text-center rounded-2xl bg-white/[0.03] border border-[#F52B35]/30 space-y-3 animate-fadeIn">
+                <div className={`p-6 text-center rounded-2xl border space-y-3 animate-fadeIn ${
+                  isDarkMode ? 'bg-white/[0.03] border-[#F52B35]/30' : 'bg-white border-red-200 shadow-sm'
+                }`}>
                   <div className="w-12 h-12 rounded-2xl bg-[#F52B35]/15 border border-[#F52B35]/30 text-[#F52B35] flex items-center justify-center mx-auto">
                     <Car className="w-6 h-6" />
                   </div>
-                  <h4 className="font-bold text-base text-white">أضف سيارتك أولاً قبل حجز الموعد</h4>
-                  <p className="text-xs text-gray-300 leading-relaxed max-w-sm mx-auto">
+                  <h4 className={`font-bold text-base ${tText}`}>أضف سيارتك أولاً قبل حجز الموعد</h4>
+                  <p className={`text-xs leading-relaxed max-w-sm mx-auto ${tSub}`}>
                     لتنظيم سجل الصيانة والتقارير المصورة لكل سيارة بدقة، يجب إضافة سيارتك في حسابك أولاً ثم حجز الموعد.
                   </p>
                   <button
                     type="button"
                     onClick={() => {
-                      setActiveTab('cars');
+                      setActiveTab('profile');
                       setShowAddCarForm(true);
                     }}
                     className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#F52B35] hover:bg-red-700 text-white text-xs font-black transition-all cursor-pointer shadow-lg shadow-[#F52B35]/25"
@@ -2541,14 +2991,14 @@ export const CustomerPortalModal: React.FC = () => {
                 <form onSubmit={handleCreateNewRequest} className="space-y-4">
                   {/* Select Registered Car (Mandatory from saved vehicles) */}
                   <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <label className="text-xs font-bold text-gray-300 block">
-                        اختر سيارتك المسجلة *
+                    <div className="flex items-center justify-between gap-2">
+                      <label className={`text-xs font-bold block ${tSub}`}>
+                        السيارة المسجلة *
                       </label>
                       <button
                         type="button"
                         onClick={() => {
-                          setActiveTab('cars');
+                          setActiveTab('profile');
                           setShowAddCarForm(true);
                         }}
                         className="text-[11px] font-bold text-[#F52B35] hover:underline cursor-pointer"
@@ -2569,7 +3019,7 @@ export const CustomerPortalModal: React.FC = () => {
                             className={`px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer border ${
                               isSel 
                                 ? 'bg-[#F52B35] text-white border-[#F52B35] shadow-md shadow-[#F52B35]/25' 
-                                : 'bg-white/5 text-gray-300 border-white/10 hover:border-white/30'
+                                : (isDarkMode ? 'bg-white/5 text-gray-300 border-white/10 hover:border-white/30' : 'bg-white text-gray-800 border-gray-300 hover:border-gray-400')
                             }`}
                           >
                             🚘 {c.make} {c.model} {c.year}
@@ -2584,19 +3034,21 @@ export const CustomerPortalModal: React.FC = () => {
                       readOnly
                       value={newReqCarModel}
                       placeholder="اضغط على إحدى سياراتك أعلاه لاختيارها"
-                      className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-2.5 text-xs text-gray-200 outline-none cursor-not-allowed"
+                      className={`w-full border rounded-xl px-4 py-2.5 text-xs outline-none cursor-not-allowed ${
+                        isDarkMode ? 'bg-black/40 border-white/10 text-gray-200' : 'bg-gray-100 border-gray-300 text-gray-800'
+                      }`}
                     />
                   </div>
 
                   {/* Service Type Selection */}
                   <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-gray-300 block">
+                    <label className={`text-xs font-bold block ${tSub}`}>
                       نوع خدمة الصيانة *
                     </label>
                     <select
                       value={newReqServiceType}
                       onChange={e => setNewReqServiceType(e.target.value)}
-                      className="w-full bg-black/60 border border-white/15 rounded-xl px-4 py-2.5 text-xs text-white outline-none focus:border-[#F52B35] cursor-pointer"
+                      className={`w-full border rounded-xl px-4 py-2.5 text-xs outline-none focus:border-[#F52B35] cursor-pointer ${tInput}`}
                     >
                       <option value="فحص وبرمجة كمبيوتر شامل">🔍 فحص وبرمجة كمبيوتر شامل وكشف الأعطال</option>
                       <option value="صيانة ميكانيكية متنقلة">🔧 صيانة ميكانيكية متنقلة عند موقعك</option>
@@ -2610,7 +3062,7 @@ export const CustomerPortalModal: React.FC = () => {
 
                   {/* Location in Jeddah */}
                   <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-gray-300 block">
+                    <label className={`text-xs font-bold block ${tSub}`}>
                       الحي أو الموقع بجدة *
                     </label>
                     <div className="relative">
@@ -2620,7 +3072,7 @@ export const CustomerPortalModal: React.FC = () => {
                         value={newReqLocation}
                         onChange={e => setNewReqLocation(e.target.value)}
                         placeholder="مثال: حي الروضة، حي الصفا، حي الزهراء..."
-                        className="w-full bg-black/50 border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white outline-none focus:border-[#F52B35]"
+                        className={`w-full border rounded-xl px-4 py-2.5 text-xs outline-none focus:border-[#F52B35] ${tInput}`}
                       />
                       <MapPin className="w-4 h-4 text-[#F52B35] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                     </div>
@@ -2628,7 +3080,7 @@ export const CustomerPortalModal: React.FC = () => {
 
                   {/* Notes / Problem Description */}
                   <div className="space-y-1.5">
-                    <label className="text-xs font-bold text-gray-300 block">
+                    <label className={`text-xs font-bold block ${tSub}`}>
                       وصف المشكلة أو ملاحظات إضافية (اختياري)
                     </label>
                     <textarea
@@ -2636,7 +3088,7 @@ export const CustomerPortalModal: React.FC = () => {
                       value={newReqNotes}
                       onChange={e => setNewReqNotes(e.target.value)}
                       placeholder="اشرح أي صوت أو لمبة تحذير ظهرت في الطبلون..."
-                      className="w-full bg-black/50 border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white outline-none focus:border-[#F52B35] resize-none"
+                      className={`w-full border rounded-xl px-4 py-2.5 text-xs outline-none focus:border-[#F52B35] resize-none ${tInput}`}
                     />
                   </div>
 
@@ -2665,72 +3117,137 @@ export const CustomerPortalModal: React.FC = () => {
           {activeTab === 'notifications' && (
             <div className="space-y-4 animate-fadeIn">
               <div>
-                <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                <h4 className={`text-sm font-bold flex items-center gap-2 ${tText}`}>
                   <Bell className="w-4 h-4 text-[#F52B35]" />
-                  <span>مركز الإشعارات والتنبيهات المباشرة</span>
+                  <span>إشعاراتي والتنبيهات المباشرة</span>
                 </h4>
-                <p className="text-xs text-gray-400 mt-0.5">
-                  تحديثات حالة طلباتك ومواعيد الصيانة المعتمدة أولاً بأول
+                <p className={`text-xs mt-0.5 ${tMuted}`}>
+                  تحديثات حالة طلباتك ومواعيد الصيانة المعتمدة أولاً بأول — اضغط على أي إشعار لعرض التفاصيل الكاملة
                 </p>
               </div>
 
               <div className="space-y-2.5">
                 {/* 1. Welcome Notification */}
-                <div className="p-3.5 rounded-xl bg-white/5 border border-white/10 flex items-start gap-3">
+                <div className={`p-3.5 rounded-xl border flex items-start gap-3 ${tCard}`}>
                   <div className="w-8 h-8 rounded-lg bg-[#F52B35]/15 text-[#F52B35] flex items-center justify-center shrink-0 mt-0.5">
                     <Sparkles className="w-4 h-4" />
                   </div>
                   <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between text-xs font-bold text-white">
+                    <div className={`flex items-center justify-between gap-2 text-xs font-bold ${tText}`}>
                       <span>أهلاً بك في dr.fix لصيانة السيارات!</span>
-                      <span className="text-[10px] text-gray-400 font-mono">الآن</span>
+                      <span className={`text-[10px] font-mono shrink-0 ${tMuted}`}>الآن</span>
                     </div>
-                    <p className="text-[11px] text-gray-300 mt-1 leading-relaxed">
+                    <p className={`text-[11px] mt-1 leading-relaxed ${tSub}`}>
                       حسابك مفعل بنجاح. سنقوم بإرسال إشعارات فورية عن حالة الفني عند التوجه لموقعك، ومراحل الصيانة أولاً بأول.
                     </p>
                   </div>
                 </div>
 
-                {/* 2. Dynamic Notifications from customer's bookings */}
+                {/* Loading Skeleton for notifications */}
+                {isInitialLoading && (
+                  <div className={`p-4 rounded-xl border space-y-2 animate-pulse ${tCard}`}>
+                    <div className={`h-3.5 w-44 rounded ${isDarkMode ? 'bg-white/10' : 'bg-gray-200'}`} />
+                    <div className={`h-3 w-full rounded ${isDarkMode ? 'bg-white/5' : 'bg-gray-100'}`} />
+                  </div>
+                )}
+
+                {/* 2. Dynamic Expandable Notifications from customer's bookings */}
                 {myBookings.map((b) => {
                   const isDone = b.status === 'completed';
                   const isOnWay = b.status === 'on_the_way';
                   const isInProg = b.status === 'in-progress';
                   const isAccepted = b.status === 'accepted';
+                  const isCancelled = b.status === 'cancelled';
+                  const isExpanded = expandedNotifId === b.id;
+                  const fullCarTitle = `${b.carMake ? `${b.carMake} ` : ''}${b.carModel || 'سيارتك'}${b.carYear ? ` (${b.carYear})` : ''}`;
 
                   return (
                     <div 
-                      key={b.id} 
-                      onClick={() => setActiveTab('bookings')}
-                      className="p-3.5 rounded-xl bg-black/40 border border-white/10 hover:border-[#F52B35]/40 transition-all cursor-pointer flex items-start gap-3 group"
+                      key={b.id}
+                      onClick={() => setExpandedNotifId(isExpanded ? null : b.id)}
+                      className={`p-3.5 rounded-xl border transition-all cursor-pointer space-y-2 ${
+                        isDarkMode
+                          ? 'bg-black/40 border-white/10 hover:border-[#F52B35]/40'
+                          : 'bg-white border-gray-200 hover:border-[#F52B35]/50 shadow-sm'
+                      }`}
                     >
-                      <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
-                        isDone ? 'bg-emerald-500/20 text-emerald-400' :
-                        isOnWay ? 'bg-purple-500/20 text-purple-400' :
-                        isInProg ? 'bg-orange-500/20 text-orange-400' :
-                        isAccepted ? 'bg-blue-500/20 text-blue-400' : 'bg-white/10 text-gray-300'
-                      }`}>
-                        {isDone ? <Check className="w-4 h-4" /> : <Clock className="w-4 h-4" />}
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center justify-between text-xs font-bold text-white">
-                          <span className="truncate">طلب الصيانة: {b.carModel}</span>
-                          <span className="text-[10px] text-gray-400 font-mono">
-                            {b.bookingId || `#${b.id.slice(0, 6)}`}
-                          </span>
+                      <div className="flex items-start gap-3">
+                        <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
+                          isDone ? (isDarkMode ? 'bg-emerald-500/20 text-emerald-400' : 'bg-emerald-100 text-emerald-700') :
+                          isOnWay ? (isDarkMode ? 'bg-purple-500/20 text-purple-400' : 'bg-purple-100 text-purple-700') :
+                          isInProg ? (isDarkMode ? 'bg-orange-500/20 text-orange-400' : 'bg-orange-100 text-orange-700') :
+                          isAccepted ? (isDarkMode ? 'bg-blue-500/20 text-blue-400' : 'bg-blue-100 text-blue-700') :
+                          isCancelled ? (isDarkMode ? 'bg-red-500/20 text-red-400' : 'bg-red-100 text-red-700') :
+                          (isDarkMode ? 'bg-white/10 text-gray-300' : 'bg-gray-100 text-gray-700')
+                        }`}>
+                          {isDone ? <Check className="w-4 h-4" /> : <Clock className="w-4 h-4" />}
                         </div>
-                        <p className="text-[11px] text-gray-300 mt-1 leading-relaxed">
-                          {isDone ? 'اكتملت الصيانة بنجاح وتم توثيق تفاصيل الطلب في سجل حسابك.' :
-                           isOnWay ? 'الفني في الطريق الآن لموقعك في جدة! يرجى إبقاء الهاتف متاحاً.' :
-                           isInProg ? 'يقوم الفني الآن بأعمال الفحص والصيانة الميدانية.' :
-                           isAccepted ? 'تم قبول طلبك واعتماد موعد الصيانة من إدارة العمليات.' :
-                           'تم استلام طلبك وهو قيد المراجعة السريعة.'}
-                        </p>
+                        <div className="flex-1 min-w-0">
+                          <div className={`flex items-start justify-between gap-2 text-xs font-bold ${tText}`}>
+                            <span className="break-words leading-snug">طلب الصيانة: {fullCarTitle}</span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className={`text-[10px] font-mono ${tMuted}`}>
+                                {b.bookingId || `#${b.id.slice(0, 6)}`}
+                              </span>
+                              {isExpanded ? <ChevronUp className={`w-3.5 h-3.5 ${tMuted}`} /> : <ChevronDown className={`w-3.5 h-3.5 ${tMuted}`} />}
+                            </div>
+                          </div>
+                          <p className={`text-[11px] mt-1 leading-relaxed ${tSub}`}>
+                            {isDone ? 'اكتملت الصيانة بنجاح وتم توثيق تفاصيل الطلب في سجل حسابك.' :
+                             isOnWay ? 'الفني في الطريق الآن لموقعك في جدة! يرجى إبقاء الهاتف متاحاً.' :
+                             isInProg ? 'يقوم الفني الآن بأعمال الفحص والصيانة الميدانية.' :
+                             isAccepted ? 'تم قبول طلبك واعتماد موعد الصيانة من إدارة العمليات.' :
+                             isCancelled ? 'تم إلغاء هذا الطلب.' :
+                             'تم استلام طلبك وهو قيد المراجعة السريعة.'}
+                          </p>
+                        </div>
                       </div>
+
+                      {isExpanded && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className={`pt-2.5 mt-1 border-t space-y-2 text-[11px] animate-fadeIn ${tDivider}`}
+                        >
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                            <div>
+                              <span className={`${tMuted} font-bold`}>الخدمة: </span>
+                              <span className={tText}>{b.serviceType || 'صيانة متنقلة'}</span>
+                            </div>
+                            <div>
+                              <span className={`${tMuted} font-bold`}>الموقع: </span>
+                              <span className={tText}>{b.location || 'جدة'}</span>
+                            </div>
+                            {(b.serviceDate || (b as any).serviceTimeSlot) && (
+                              <div className="sm:col-span-2">
+                                <span className={`${tMuted} font-bold`}>الموعد: </span>
+                                <span className={tText}>
+                                  {typeof b.serviceDate === 'string' ? b.serviceDate.slice(0, 10) : 'موعد فوري'}
+                                  {(b as any).serviceTimeSlot ? ` — ${(b as any).serviceTimeSlot}` : ''}
+                                </span>
+                              </div>
+                            )}
+                            {b.notes && (
+                              <div className="sm:col-span-2">
+                                <span className={`${tMuted} font-bold`}>الملاحظات: </span>
+                                <span className={`${tSub} whitespace-pre-wrap break-words`}>{b.notes}</span>
+                              </div>
+                            )}
+                          </div>
+                          <div className="pt-1 flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab('bookings')}
+                              className="px-3 py-1.5 rounded-lg bg-[#F52B35] hover:bg-[#D11C25] text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
+                            >
+                              <span>عرض كرت الصيانة</span>
+                              <ChevronLeft className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
-
               </div>
             </div>
           )}
@@ -2743,26 +3260,26 @@ export const CustomerPortalModal: React.FC = () => {
               {/* Profile Details Form */}
               <form onSubmit={handleSaveProfile} className="space-y-3.5">
                 <div>
-                  <h4 className="text-sm font-bold text-white mb-0.5">بيانات الحساب الشخصي</h4>
-                  <p className="text-xs text-gray-400">تحديث الاسم وبيانات الاتصال لتسهيل وصول الفني</p>
+                  <h4 className={`text-sm font-bold mb-0.5 ${tText}`}>بيانات الحساب الشخصي</h4>
+                  <p className={`text-xs ${tMuted}`}>تحديث الاسم وبيانات الاتصال لتسهيل وصول الفني</p>
                 </div>
 
                 <div>
-                  <label className="text-xs font-bold text-gray-300 block mb-1">الاسم الكريم</label>
+                  <label className={`text-xs font-bold block mb-1 ${tSub}`}>الاسم الكريم</label>
                   <input
                     type="text"
                     required
                     value={editName}
                     onChange={e => setEditName(e.target.value)}
-                    className="w-full bg-black/50 border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white outline-none focus:border-[#F52B35]"
+                    className={`w-full border rounded-xl px-4 py-2.5 text-xs outline-none focus:border-[#F52B35] ${tInput}`}
                   />
                 </div>
 
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <label className="text-xs font-bold text-gray-300">رقم الجوال</label>
+                    <label className={`text-xs font-bold ${tSub}`}>رقم الجوال</label>
                     {!customer.googleUid && (
-                      <span className="text-[10px] text-emerald-400 font-bold flex items-center gap-1">
+                      <span className={`text-[10px] font-bold flex items-center gap-1 ${isDarkMode ? 'text-emerald-400' : 'text-emerald-700'}`}>
                         <CheckCircle2 className="w-3 h-3" />
                         <span>موثق برمز التحقق</span>
                       </span>
@@ -2775,31 +3292,31 @@ export const CustomerPortalModal: React.FC = () => {
                     onChange={e => setEditPhone(e.target.value)}
                     placeholder="05XXXXXXXX"
                     dir="ltr"
-                    className="w-full bg-black/50 border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white outline-none focus:border-[#F52B35] text-right font-mono read-only:opacity-75"
+                    className={`w-full border rounded-xl px-4 py-2.5 text-xs outline-none focus:border-[#F52B35] text-right font-mono read-only:opacity-75 ${tInput}`}
                   />
-                  <span className="text-[10px] text-gray-400 mt-1 block">رقم الجوال المرتبط بحسابك وسياراتك وسجل صياناتك</span>
+                  <span className={`text-[10px] mt-1 block ${tMuted}`}>رقم الجوال المرتبط بحسابك وسياراتك وسجل صياناتك</span>
                 </div>
 
                 <div>
-                  <label className="text-xs font-bold text-gray-300 block mb-1">البريد الإلكتروني</label>
+                  <label className={`text-xs font-bold block mb-1 ${tSub}`}>البريد الإلكتروني</label>
                   <input
                     type="email"
                     value={editEmail}
                     onChange={e => setEditEmail(e.target.value)}
                     placeholder="example@gmail.com"
                     dir="ltr"
-                    className="w-full bg-black/50 border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white outline-none focus:border-[#F52B35] text-right"
+                    className={`w-full border rounded-xl px-4 py-2.5 text-xs outline-none focus:border-[#F52B35] text-right ${tInput}`}
                   />
                 </div>
 
                 <div>
-                  <label className="text-xs font-bold text-gray-300 block mb-1">العنوان الافتراضي في جدة</label>
+                  <label className={`text-xs font-bold block mb-1 ${tSub}`}>العنوان الافتراضي في جدة</label>
                   <input
                     type="text"
                     value={editAddress}
                     onChange={e => setEditAddress(e.target.value)}
                     placeholder="مثال: حي الروضة، شارع الكيال"
-                    className="w-full bg-black/50 border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white outline-none focus:border-[#F52B35]"
+                    className={`w-full border rounded-xl px-4 py-2.5 text-xs outline-none focus:border-[#F52B35] ${tInput}`}
                   />
                 </div>
 
@@ -2815,16 +3332,19 @@ export const CustomerPortalModal: React.FC = () => {
               </form>
 
               {/* Cars Management Section */}
-              <div className="pt-4 border-t border-white/10 space-y-3">
+              <div className={`pt-4 border-t space-y-3 ${tDivider}`}>
                 <div className="flex items-center justify-between">
                   <div>
-                    <h4 className="text-sm font-bold text-white">إدارة سياراتي</h4>
-                    <p className="text-xs text-gray-400">السيارات المحفوظة في ملفك للصيانة السريعة</p>
+                    <h4 className={`text-sm font-bold ${tText}`}>إدارة سياراتي</h4>
+                    <p className={`text-xs ${tMuted}`}>السيارات المحفوظة في ملفك للصيانة السريعة</p>
                   </div>
                   {!showAddCarForm && (
                     <button
                       type="button"
-                      onClick={() => setShowAddCarForm(true)}
+                      onClick={() => {
+                        setShowAddCarForm(true);
+                        setNewCarYearError(null);
+                      }}
                       className="px-3 py-1.5 bg-[#F52B35] hover:bg-[#D11C25] text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-md cursor-pointer transition-all"
                     >
                       <Plus className="w-4 h-4" />
@@ -2835,68 +3355,87 @@ export const CustomerPortalModal: React.FC = () => {
 
                 {/* Add Car Form */}
                 {showAddCarForm && (
-                  <form onSubmit={handleSaveNewCar} className="p-4 rounded-2xl bg-black/60 border border-[#F52B35]/30 space-y-3 animate-fadeIn">
+                  <form onSubmit={handleSaveNewCar} noValidate className={`p-4 rounded-2xl border space-y-3 animate-fadeIn ${
+                    isDarkMode ? 'bg-black/60 border-[#F52B35]/30' : 'bg-white border-red-200 shadow-sm'
+                  }`}>
                     <div className="flex items-center justify-between mb-1">
-                      <span className="text-xs font-bold text-[#FF414A] flex items-center gap-1.5">
+                      <span className={`text-xs font-bold flex items-center gap-1.5 ${isDarkMode ? 'text-[#FF414A]' : 'text-red-700'}`}>
                         <Car className="w-4 h-4" />
                         إضافة سيارة جديدة
                       </span>
                       <button 
                         type="button" 
-                        onClick={() => setShowAddCarForm(false)}
-                        className="text-gray-400 hover:text-white text-xs cursor-pointer"
+                        onClick={() => {
+                          setShowAddCarForm(false);
+                          setNewCarYearError(null);
+                        }}
+                        className={`text-xs cursor-pointer ${isDarkMode ? 'text-gray-400 hover:text-white' : 'text-gray-600 hover:text-black'}`}
                       >
                         إلغاء
                       </button>
                     </div>
                     <div className="grid grid-cols-2 gap-3">
                       <div>
-                        <label className="text-[11px] text-gray-400 block mb-1">الشركة المصنعة *</label>
+                        <label className={`text-[11px] block mb-1 font-bold ${tMuted}`}>الشركة المصنعة *</label>
                         <input
                           type="text"
                           required
                           value={newMake}
                           onChange={e => setNewMake(e.target.value)}
                           placeholder="تويوتا، مازدا، نيسان..."
-                          className="w-full bg-black/50 border border-white/10 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-[#F52B35]"
+                          className={`w-full border rounded-xl px-3 py-2 text-xs outline-none focus:border-[#F52B35] ${tInput}`}
                         />
                       </div>
                       <div>
-                        <label className="text-[11px] text-gray-400 block mb-1">الموديل *</label>
+                        <label className={`text-[11px] block mb-1 font-bold ${tMuted}`}>الموديل *</label>
                         <input
                           type="text"
                           required
                           value={newModel}
                           onChange={e => setNewModel(e.target.value)}
                           placeholder="كامري، CX9، باترول..."
-                          className="w-full bg-black/50 border border-white/10 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-[#F52B35]"
+                          className={`w-full border rounded-xl px-3 py-2 text-xs outline-none focus:border-[#F52B35] ${tInput}`}
                         />
                       </div>
                       <div>
-                        <label className="text-[11px] text-gray-400 block mb-1">سنة الصنع</label>
+                        <label className={`text-[11px] block mb-1 font-bold ${tMuted}`}>سنة الصنع ({MIN_CAR_YEAR}–{getMaxCarYear()}) *</label>
                         <input
                           type="text"
+                          inputMode="numeric"
                           value={newYear}
-                          onChange={e => setNewYear(e.target.value)}
+                          onChange={e => {
+                            const val = e.target.value;
+                            setNewYear(val);
+                            if (newCarYearError) {
+                              const chk = validateCarYear(val, 'ar');
+                              setNewCarYearError(chk.valid ? null : (chk.error || null));
+                            }
+                          }}
                           placeholder="2024"
-                          className="w-full bg-black/50 border border-white/10 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-[#F52B35]"
+                          aria-invalid={Boolean(newCarYearError)}
+                          className={`w-full border rounded-xl px-3 py-2 text-xs outline-none focus:border-[#F52B35] ${tInput} ${
+                            newCarYearError ? 'border-red-500 ring-1 ring-red-500/40' : ''
+                          }`}
                         />
+                        {newCarYearError && (
+                          <p className="text-[11px] text-red-500 font-bold mt-1">{newCarYearError}</p>
+                        )}
                       </div>
                       <div>
-                        <label className="text-[11px] text-gray-400 block mb-1">رقم اللوحة</label>
+                        <label className={`text-[11px] block mb-1 font-bold ${tMuted}`}>رقم اللوحة</label>
                         <input
                           type="text"
                           value={newPlate}
                           onChange={e => setNewPlate(e.target.value)}
                           placeholder="أ ب ج 1234"
-                          className="w-full bg-black/50 border border-white/10 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-[#F52B35]"
+                          className={`w-full border rounded-xl px-3 py-2 text-xs outline-none focus:border-[#F52B35] ${tInput}`}
                         />
                       </div>
                     </div>
                     <button
                       type="submit"
                       disabled={addingCar}
-                      className="w-full py-2.5 bg-[#F52B35] hover:bg-[#D11C25] text-white font-bold text-xs rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5"
+                      className="w-full py-2.5 bg-[#F52B35] hover:bg-[#D11C25] text-white font-bold text-xs rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50"
                     >
                       {addingCar ? 'جاري الحفظ...' : 'حفظ السيارة في حسابي'}
                     </button>
@@ -2905,63 +3444,151 @@ export const CustomerPortalModal: React.FC = () => {
 
                 {/* Cars List */}
                 {(!customer.cars || customer.cars.length === 0) ? (
-                  <div className="text-center py-6 bg-black/30 border border-white/5 rounded-2xl p-4">
-                    <Car className="w-10 h-10 text-gray-600 mx-auto mb-2 opacity-50" />
-                    <p className="text-xs text-gray-400">لم تقم بإضافة أي سيارة حتى الآن.</p>
+                  <div className={`text-center py-6 border rounded-2xl p-4 ${tSoftCard}`}>
+                    <Car className={`w-10 h-10 mx-auto mb-2 opacity-50 ${tMuted}`} />
+                    <p className={`text-xs ${tMuted}`}>لم تقم بإضافة أي سيارة حتى الآن.</p>
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {customer.cars.map(car => (
                       <div 
                         key={car.id} 
-                        className="p-3 rounded-2xl bg-black/40 border border-white/10 flex flex-col justify-between"
+                        className={`p-3 rounded-2xl border flex flex-col justify-between gap-2.5 ${tCard}`}
                       >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <div className="p-2 rounded-xl bg-[#F52B35]/10 border border-[#F52B35]/20 text-[#F52B35] shrink-0">
-                              <Car className="w-4 h-4" />
-                            </div>
-                            <div className="min-w-0">
-                              <h5 className="font-bold text-xs text-white truncate">{car.make} {car.model}</h5>
-                              <span className="text-[10px] text-gray-400">موديل {car.year} {car.plateNumber ? `• ${car.plateNumber}` : ''}</span>
-                            </div>
-                          </div>
-
-                          {confirmDeleteCarId === car.id ? (
-                            <div className="flex items-center gap-1 shrink-0 animate-fadeIn">
+                        {editingCarId === car.id ? (
+                          <form onSubmit={(e) => handleSaveEditCar(e, car.id)} noValidate className="space-y-2.5 animate-fadeIn">
+                            <div className="flex items-center justify-between">
+                              <span className={`text-[11px] font-bold ${isDarkMode ? 'text-[#FF414A]' : 'text-red-700'}`}>تعديل بيانات السيارة</span>
                               <button
                                 type="button"
-                                disabled={deletingCar}
-                                onClick={async (e) => {
-                                  e.stopPropagation();
-                                  setDeletingCar(true);
-                                  await removeCar(car.id);
-                                  setDeletingCar(false);
-                                  setConfirmDeleteCarId(null);
+                                onClick={() => {
+                                  setEditingCarId(null);
+                                  setEditCarYearError(null);
                                 }}
-                                className="px-2 py-0.5 bg-red-600 hover:bg-red-700 text-white rounded text-[10px] font-bold"
-                              >
-                                {deletingCar ? '...' : 'تأكيد'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteCarId(null)}
-                                className="px-1.5 py-0.5 bg-white/10 text-gray-300 rounded text-[10px]"
+                                className={`text-[11px] cursor-pointer ${tMuted}`}
                               >
                                 إلغاء
                               </button>
                             </div>
-                          ) : (
+                            <div className="grid grid-cols-2 gap-2">
+                              <input
+                                type="text"
+                                required
+                                value={editCarMake}
+                                onChange={(e) => setEditCarMake(e.target.value)}
+                                placeholder="الشركة المصنعة"
+                                className={`w-full border rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-[#F52B35] ${tInput}`}
+                              />
+                              <input
+                                type="text"
+                                required
+                                value={editCarModel}
+                                onChange={(e) => setEditCarModel(e.target.value)}
+                                placeholder="الموديل"
+                                className={`w-full border rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-[#F52B35] ${tInput}`}
+                              />
+                              <div className="col-span-2 sm:col-span-1">
+                                <input
+                                  type="text"
+                                  inputMode="numeric"
+                                  value={editCarYear}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setEditCarYear(val);
+                                    if (editCarYearError) {
+                                      const chk = validateCarYear(val, 'ar');
+                                      setEditCarYearError(chk.valid ? null : (chk.error || null));
+                                    }
+                                  }}
+                                  placeholder={`سنة (${MIN_CAR_YEAR}–${getMaxCarYear()})`}
+                                  className={`w-full border rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-[#F52B35] ${tInput} ${
+                                    editCarYearError ? 'border-red-500 ring-1 ring-red-500/40' : ''
+                                  }`}
+                                />
+                              </div>
+                              <input
+                                type="text"
+                                value={editCarPlate}
+                                onChange={(e) => setEditCarPlate(e.target.value)}
+                                placeholder="رقم اللوحة"
+                                className={`w-full border rounded-lg px-2.5 py-1.5 text-xs outline-none focus:border-[#F52B35] ${tInput}`}
+                              />
+                            </div>
+                            {editCarYearError && (
+                              <p className="text-[11px] text-red-500 font-bold">{editCarYearError}</p>
+                            )}
                             <button
-                              type="button"
-                              onClick={() => setConfirmDeleteCarId(car.id)}
-                              className="p-1.5 text-gray-400 hover:text-red-400 rounded-lg cursor-pointer shrink-0"
-                              title="حذف السيارة"
+                              type="submit"
+                              disabled={savingEditCar}
+                              className="w-full py-1.5 bg-[#F52B35] hover:bg-[#D11C25] text-white font-bold text-xs rounded-lg transition-all cursor-pointer disabled:opacity-50"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              {savingEditCar ? 'جاري الحفظ...' : 'حفظ التعديل'}
                             </button>
-                          )}
-                        </div>
+                          </form>
+                        ) : (
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <div className="p-2 rounded-xl bg-[#F52B35]/10 border border-[#F52B35]/20 text-[#F52B35] shrink-0">
+                                <Car className="w-4 h-4" />
+                              </div>
+                              <div className="min-w-0">
+                                <h5 className={`font-bold text-xs truncate ${tText}`}>{car.make} {car.model}</h5>
+                                <span className={`text-[10px] ${tMuted}`}>موديل {car.year} {car.plateNumber ? `• ${car.plateNumber}` : ''}</span>
+                              </div>
+                            </div>
+
+                            {confirmDeleteCarId === car.id ? (
+                              <div className="flex items-center gap-1 shrink-0 animate-fadeIn">
+                                <button
+                                  type="button"
+                                  disabled={deletingCar}
+                                  onClick={async (e) => {
+                                    e.stopPropagation();
+                                    setDeletingCar(true);
+                                    await removeCar(car.id);
+                                    setDeletingCar(false);
+                                    setConfirmDeleteCarId(null);
+                                  }}
+                                  className="px-2 py-0.5 bg-red-600 hover:bg-red-700 text-white rounded text-[10px] font-bold cursor-pointer"
+                                >
+                                  {deletingCar ? '...' : 'تأكيد'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteCarId(null)}
+                                  className={`px-1.5 py-0.5 rounded text-[10px] cursor-pointer ${
+                                    isDarkMode ? 'bg-white/10 text-gray-300' : 'bg-gray-200 text-gray-700'
+                                  }`}
+                                >
+                                  إلغاء
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => startEditCar(car)}
+                                  className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
+                                    isDarkMode ? 'text-gray-400 hover:text-blue-400' : 'text-gray-500 hover:text-blue-600'
+                                  }`}
+                                  title="تعديل السيارة"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteCarId(car.id)}
+                                  className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
+                                    isDarkMode ? 'text-gray-400 hover:text-red-400' : 'text-gray-500 hover:text-red-600'
+                                  }`}
+                                  title="حذف السيارة"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -2969,11 +3596,15 @@ export const CustomerPortalModal: React.FC = () => {
               </div>
 
               {/* Logout Button */}
-              <div className="pt-2 border-t border-white/10">
+              <div className={`pt-2 border-t ${tDivider}`}>
                 <button
                   type="button"
                   onClick={logout}
-                  className="w-full py-2.5 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2"
+                  className={`w-full py-2.5 border rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-2 ${
+                    isDarkMode
+                      ? 'bg-red-500/10 hover:bg-red-500/20 text-red-400 border-red-500/20'
+                      : 'bg-red-50 hover:bg-red-100 text-red-700 border-red-200'
+                  }`}
                 >
                   <LogOut className="w-4 h-4" />
                   <span>تسجيل الخروج من الحساب</span>
@@ -2996,8 +3627,8 @@ export const CustomerPortalModal: React.FC = () => {
               onClick={() => setActiveTab('overview')}
               className={`flex-1 flex flex-col items-center justify-center py-1.5 px-1 rounded-xl transition-all cursor-pointer min-h-[46px] active:scale-95 ${
                 activeTab === 'overview'
-                  ? 'bg-[#F52B35]/15 text-[#FF414A] font-bold border border-[#F52B35]/30'
-                  : 'text-gray-400 hover:text-white'
+                  ? (isDarkMode ? 'bg-[#F52B35]/15 text-[#FF414A] font-bold border border-[#F52B35]/30' : 'bg-red-50 text-red-700 font-bold border border-red-200')
+                  : (isDarkMode ? 'text-gray-400 hover:text-white' : 'text-gray-600 hover:text-gray-900')
               }`}
             >
               <LayoutDashboard className="w-4 h-4 mb-0.5" />
@@ -3010,13 +3641,13 @@ export const CustomerPortalModal: React.FC = () => {
               onClick={() => setActiveTab('bookings')}
               className={`flex-1 flex flex-col items-center justify-center py-1.5 px-1 rounded-xl transition-all cursor-pointer min-h-[46px] relative active:scale-95 ${
                 activeTab === 'bookings'
-                  ? 'bg-[#F52B35]/15 text-[#FF414A] font-bold border border-[#F52B35]/30'
-                  : 'text-gray-400 hover:text-white'
+                  ? (isDarkMode ? 'bg-[#F52B35]/15 text-[#FF414A] font-bold border border-[#F52B35]/30' : 'bg-red-50 text-red-700 font-bold border border-red-200')
+                  : (isDarkMode ? 'text-gray-400 hover:text-white' : 'text-gray-600 hover:text-gray-900')
               }`}
             >
               <div className="relative">
                 <FileText className="w-4 h-4 mb-0.5" />
-                {myBookings.length > 0 && (
+                {hasLoadedBookings && myBookings.length > 0 && (
                   <span className="absolute -top-1.5 -right-2 px-1 bg-[#F52B35] text-white text-[8px] font-black rounded-full min-w-[14px] h-[14px] flex items-center justify-center">
                     {myBookings.length}
                   </span>
@@ -3032,7 +3663,7 @@ export const CustomerPortalModal: React.FC = () => {
               className={`flex-1 flex flex-col items-center justify-center py-1 px-1 rounded-xl transition-all cursor-pointer min-h-[46px] active:scale-95 ${
                 activeTab === 'new_booking'
                   ? 'bg-[#F52B35] text-white shadow-lg shadow-[#F52B35]/30 font-bold'
-                  : 'bg-[#F52B35]/20 text-[#FF414A] hover:bg-[#F52B35] hover:text-white font-bold'
+                  : (isDarkMode ? 'bg-[#F52B35]/20 text-[#FF414A] hover:bg-[#F52B35] hover:text-white font-bold' : 'bg-red-50 text-red-700 hover:bg-[#F52B35] hover:text-white font-bold border border-red-200')
               }`}
             >
               <PlusCircle className="w-4 h-4 mb-0.5" />
@@ -3045,8 +3676,8 @@ export const CustomerPortalModal: React.FC = () => {
               onClick={() => setActiveTab('notifications')}
               className={`flex-1 flex flex-col items-center justify-center py-1.5 px-1 rounded-xl transition-all cursor-pointer min-h-[46px] relative active:scale-95 ${
                 activeTab === 'notifications'
-                  ? 'bg-[#F52B35]/15 text-[#FF414A] font-bold border border-[#F52B35]/30'
-                  : 'text-gray-400 hover:text-white'
+                  ? (isDarkMode ? 'bg-[#F52B35]/15 text-[#FF414A] font-bold border border-[#F52B35]/30' : 'bg-red-50 text-red-700 font-bold border border-red-200')
+                  : (isDarkMode ? 'text-gray-400 hover:text-white' : 'text-gray-600 hover:text-gray-900')
               }`}
             >
               <div className="relative">
@@ -3062,8 +3693,8 @@ export const CustomerPortalModal: React.FC = () => {
               onClick={() => setActiveTab('profile')}
               className={`flex-1 flex flex-col items-center justify-center py-1.5 px-1 rounded-xl transition-all cursor-pointer min-h-[46px] active:scale-95 ${
                 activeTab === 'profile'
-                  ? 'bg-[#F52B35]/15 text-[#FF414A] font-bold border border-[#F52B35]/30'
-                  : 'text-gray-400 hover:text-white'
+                  ? (isDarkMode ? 'bg-[#F52B35]/15 text-[#FF414A] font-bold border border-[#F52B35]/30' : 'bg-red-50 text-red-700 font-bold border border-red-200')
+                  : (isDarkMode ? 'text-gray-400 hover:text-white' : 'text-gray-600 hover:text-gray-900')
               }`}
             >
               <User className="w-4 h-4 mb-0.5" />
@@ -3075,7 +3706,7 @@ export const CustomerPortalModal: React.FC = () => {
               type="button"
               onClick={toggleTheme}
               className={`flex-1 flex flex-col items-center justify-center py-1.5 px-1 rounded-xl transition-all cursor-pointer min-h-[46px] active:scale-95 ${
-                isDarkMode ? 'text-amber-300 hover:bg-white/5' : 'text-amber-500 hover:bg-gray-100'
+                isDarkMode ? 'text-amber-300 hover:bg-white/5' : 'text-amber-600 hover:bg-gray-100'
               }`}
               title={isDarkMode ? 'التحويل للوضع الفاتح' : 'التحويل للوضع الداكن'}
             >
@@ -3112,10 +3743,10 @@ export const CustomerNavButton: React.FC<{ isMobile?: boolean; onAction?: () => 
         onClick={handleOpen}
         className={
           isMobile
-            ? "w-full py-2.5 px-4 rounded-xl bg-brand-red/10 border border-brand-red/30 text-white font-bold text-xs flex items-center justify-between cursor-pointer"
+            ? "w-full py-2.5 px-4 rounded-xl bg-brand-red/10 border border-brand-red/30 text-white font-bold text-xs flex items-center justify-between gap-2 cursor-pointer"
             : "flex items-center gap-2 px-3 py-1.5 rounded-full bg-neutral-900/90 hover:bg-neutral-800 border border-brand-red/40 hover:border-brand-red text-white text-xs font-bold transition-all cursor-pointer group shadow-sm shadow-brand-red/10 whitespace-nowrap shrink-0"
         }
-        title={isEn ? "My Profile & Maintenance Card" : "ملفي الشخصي وسياراتي وكرت الصيانة"}
+        title={customer.name || (isEn ? "My Profile & Maintenance Card" : "ملفي الشخصي وسياراتي وكرت الصيانة")}
       >
         <div className="flex items-center gap-1.5 min-w-0">
           <div className="relative shrink-0">
@@ -3136,7 +3767,7 @@ export const CustomerNavButton: React.FC<{ isMobile?: boolean; onAction?: () => 
               <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
             </span>
           </div>
-          <span className="max-w-[80px] xl:max-w-[110px] truncate text-gray-200 group-hover:text-white leading-tight">
+          <span className={isMobile ? "text-gray-100 leading-tight" : "max-w-[175px] xl:max-w-[220px] truncate text-gray-200 group-hover:text-white leading-tight"}>
             {customer.name}
           </span>
         </div>

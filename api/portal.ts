@@ -1588,7 +1588,7 @@ export default async function portalHandler(req: Request, res: Response) {
     }
 
     // -----------------------------------------------------------------------
-    // 0.6 POST /api/customer-auth/cars — Add or Remove Saved Cars
+    // 0.6 POST /api/customer-auth/cars — Add, Edit, or Remove Saved Cars
     // -----------------------------------------------------------------------
     if (subAction === 'cars' && req.method === 'POST') {
       if (!isValidCustomerCsrf(req)) {
@@ -1600,9 +1600,23 @@ export default async function portalHandler(req: Request, res: Response) {
       }
 
       const operation = String(req.body?.operation || '').trim().toLowerCase();
-      if (operation !== 'add' && operation !== 'remove') {
+      if (operation !== 'add' && operation !== 'edit' && operation !== 'remove') {
         return res.status(400).json({ ok: false, error: 'Validation Error', message: 'عملية غير صالحة.' });
       }
+
+      const maxAllowedCarYear = new Date().getFullYear() + 1;
+      const parseValidCarYear = (rawVal: any): { valid: boolean; year: string; message?: string } => {
+        const cleaned = normalizeOtpDigits(rawVal);
+        const num = Number(cleaned);
+        if (!cleaned || cleaned.length !== 4 || !Number.isInteger(num) || num < 1990 || num > maxAllowedCarYear) {
+          return {
+            valid: false,
+            year: '',
+            message: `يرجى إدخال سنة صنع صحيحة بين 1990 و ${maxAllowedCarYear}.`
+          };
+        }
+        return { valid: true, year: String(num) };
+      };
 
       try {
         const db = await getDb();
@@ -1621,15 +1635,18 @@ export default async function portalHandler(req: Request, res: Response) {
           const car = req.body?.car || {};
           const make = String(car.make || '').trim().slice(0, 60);
           const model = String(car.model || '').trim().slice(0, 60);
-          const year = String(car.year || new Date().getFullYear()).trim().slice(0, 10);
+          const yearCheck = parseValidCarYear(car.year);
           const plateNumber = String(car.plateNumber || '').trim().slice(0, 30);
           const color = String(car.color || '').trim().slice(0, 30);
 
           if (!make || !model) {
             return res.status(400).json({ ok: false, error: 'Validation Error', message: 'يرجى إدخال الشركة المصنعة والموديل.' });
           }
+          if (!yearCheck.valid) {
+            return res.status(400).json({ ok: false, error: 'Validation Error', message: yearCheck.message });
+          }
 
-          const newSig = buildCarSignature(make, model, plateNumber, year);
+          const newSig = buildCarSignature(make, model, plateNumber, yearCheck.year);
           removedCars = removedCars.filter((s) => s !== newSig);
 
           const alreadyExists = existingCars.some(
@@ -1642,13 +1659,50 @@ export default async function portalHandler(req: Request, res: Response) {
                 id: `car_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
                 make,
                 model,
-                year,
+                year: yearCheck.year,
                 plateNumber,
                 color,
                 addedAt: new Date().toISOString()
               }
             ];
           }
+        } else if (operation === 'edit') {
+          const carId = String(req.body?.carId || '').trim();
+          const car = req.body?.car || {};
+          const make = String(car.make || '').trim().slice(0, 60);
+          const model = String(car.model || '').trim().slice(0, 60);
+          const yearCheck = parseValidCarYear(car.year);
+          const plateNumber = String(car.plateNumber || '').trim().slice(0, 30);
+          const color = String(car.color || '').trim().slice(0, 30);
+
+          if (!carId) {
+            return res.status(400).json({ ok: false, error: 'Validation Error', message: 'معرّف السيارة مطلوب.' });
+          }
+          if (!make || !model) {
+            return res.status(400).json({ ok: false, error: 'Validation Error', message: 'يرجى إدخال الشركة المصنعة والموديل.' });
+          }
+          if (!yearCheck.valid) {
+            return res.status(400).json({ ok: false, error: 'Validation Error', message: yearCheck.message });
+          }
+
+          const existsIdx = existingCars.findIndex((c) => c.id === carId);
+          if (existsIdx === -1) {
+            return res.status(404).json({ ok: false, error: 'Not Found', message: 'السيارة المطلوبة غير موجودة في حسابك.' });
+          }
+
+          updatedCars = existingCars.map((c) =>
+            c.id === carId
+              ? {
+                  ...c,
+                  make,
+                  model,
+                  year: yearCheck.year,
+                  plateNumber,
+                  color,
+                  updatedAt: new Date().toISOString()
+                }
+              : c
+          );
         } else {
           const carId = String(req.body?.carId || '').trim();
           if (!carId) {
@@ -1676,8 +1730,132 @@ export default async function portalHandler(req: Request, res: Response) {
           customer: sanitizeCustomerForClient(sess.cid, merged)
         });
       } catch (err: any) {
+        if (isFirestoreQuotaError(err)) {
+          return res.status(503).json({
+            ok: false,
+            code: 'DATABASE_QUOTA_EXCEEDED',
+            error: 'Service Temporarily Busy',
+            message: 'النظام يشهد ضغطاً مؤقتاً على قاعدة البيانات حالياً. يرجى المحاولة بعد قليل.'
+          });
+        }
         console.error('[Customer Cars CRUD Error]:', err?.message || err);
         return res.status(500).json({ ok: false, error: 'Server Error', message: 'تعذر تحديث قائمة السيارات حالياً.' });
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // 0.65 POST /api/customer-auth/bookings — Cancel or Reschedule Own Booking
+    // -----------------------------------------------------------------------
+    if (subAction === 'bookings' && req.method === 'POST') {
+      if (!isValidCustomerCsrf(req)) {
+        return res.status(403).json({ ok: false, error: 'Forbidden', message: 'طلب غير مصرح به.' });
+      }
+      const sess = getAuthenticatedCustomerSession(req);
+      if (!sess) {
+        return res.status(401).json({ ok: false, error: 'Unauthorized', message: 'يرجى تسجيل الدخول أولاً.' });
+      }
+
+      const operation = String(req.body?.operation || '').trim().toLowerCase();
+      const bookingDocId = String(req.body?.bookingId || '').trim();
+      if (!bookingDocId || (operation !== 'cancel' && operation !== 'reschedule')) {
+        return res.status(400).json({ ok: false, error: 'Validation Error', message: 'بيانات الطلب غير مكتملة.' });
+      }
+
+      try {
+        const db = await getDb();
+        const bookingRef = doc(db, 'maintenance', bookingDocId);
+        const bookingSnap = await getDoc(bookingRef);
+        if (!bookingSnap.exists()) {
+          return res.status(404).json({ ok: false, error: 'Not Found', message: 'لم يتم العثور على هذا الطلب.' });
+        }
+
+        const bookingData = bookingSnap.data() as Record<string, any>;
+        const phoneVariants = new Set(getSaudiPhoneVariants(sess.phone));
+        const recordPhone = unifySaudiPhone(String(bookingData.customerPhone || bookingData.phone || ''));
+        const isOwner =
+          (bookingData.customerId && String(bookingData.customerId) === String(sess.cid)) ||
+          (recordPhone && phoneVariants.has(recordPhone));
+
+        if (!isOwner) {
+          return res.status(403).json({ ok: false, error: 'Forbidden', message: 'لا تملك صلاحية تعديل هذا الطلب.' });
+        }
+
+        const currentStatus = String(bookingData.status || 'new').toLowerCase();
+        const editableStatuses = new Set(['new', 'pending', 'accepted']);
+        if (!editableStatuses.has(currentStatus)) {
+          return res.status(409).json({
+            ok: false,
+            error: 'Status Not Editable',
+            message: 'لا يمكن تعديل أو إلغاء الطلب بعد انطلاق الفني أو اكتمال الصيانة. يرجى التواصل مع خدمة العملاء.'
+          });
+        }
+
+        if (operation === 'cancel') {
+          const reason = String(req.body?.reason || '').trim().slice(0, 200);
+          await updateDoc(bookingRef, {
+            status: 'cancelled',
+            cancelledBy: 'customer',
+            cancelReason: reason || 'إلغاء بطلب العميل من بوابة الحساب',
+            updatedAt: serverTimestamp()
+          });
+
+          sendTelegramAlert(
+            `❌ <b>إلغاء طلب بواسطة العميل (DR.FIX)</b>\n` +
+            `🔖 رقم الحجز: <code>${bookingData.bookingId || bookingDocId}</code>\n` +
+            `👤 العميل: ${sess.name || bookingData.customerName || 'عميل'} (${sess.phone})\n` +
+            `🚘 السيارة: ${bookingData.carMake || ''} ${bookingData.carModel || ''}` +
+            (reason ? `\n📝 السبب: ${reason}` : '')
+          ).catch(() => {});
+
+          return res.status(200).json({
+            ok: true,
+            booking: { ...bookingData, id: bookingDocId, status: 'cancelled' },
+            message: 'تم إلغاء الطلب بنجاح.'
+          });
+        }
+
+        // Reschedule
+        const nextDate = String(req.body?.serviceDate || '').trim();
+        const nextTimeSlot = String(req.body?.serviceTimeSlot || '').trim().slice(0, 80);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) {
+          return res.status(400).json({ ok: false, error: 'Validation Error', message: 'يرجى اختيار تاريخ صحيح للموعد.' });
+        }
+
+        const todayKey = new Date().toISOString().split('T')[0];
+        if (nextDate < todayKey) {
+          return res.status(400).json({ ok: false, error: 'Validation Error', message: 'لا يمكن اختيار تاريخ في الماضي.' });
+        }
+
+        await updateDoc(bookingRef, {
+          serviceDate: nextDate,
+          serviceTimeSlot: nextTimeSlot,
+          rescheduledBy: 'customer',
+          updatedAt: serverTimestamp()
+        });
+
+        sendTelegramAlert(
+          `📅 <b>تعديل موعد طلب بواسطة العميل (DR.FIX)</b>\n` +
+          `🔖 رقم الحجز: <code>${bookingData.bookingId || bookingDocId}</code>\n` +
+          `👤 العميل: ${sess.name || bookingData.customerName || 'عميل'} (${sess.phone})\n` +
+          `🗓️ الموعد الجديد: ${nextDate}${nextTimeSlot ? ` (${nextTimeSlot})` : ''}`
+        ).catch(() => {});
+
+        return res.status(200).json({
+          ok: true,
+          booking: { ...bookingData, id: bookingDocId, serviceDate: nextDate, serviceTimeSlot: nextTimeSlot },
+          message: 'تم تحديث موعد الطلب بنجاح.'
+        });
+      } catch (err: any) {
+        if (isFirestoreQuotaError(err)) {
+          return res.status(503).json({
+            ok: false,
+            code: 'DATABASE_QUOTA_EXCEEDED',
+            error: 'Service Temporarily Busy',
+            message: 'النظام يشهد ضغطاً مؤقتاً على قاعدة البيانات حالياً. يرجى المحاولة بعد قليل.'
+          });
+        }
+        console.error('[Customer Booking Update Error]:', err?.message || err);
+        return res.status(500).json({ ok: false, error: 'Server Error', message: 'تعذر تحديث الطلب حالياً.' });
       }
     }
 
@@ -1813,9 +1991,9 @@ export default async function portalHandler(req: Request, res: Response) {
       const bookingsMap = new Map<string, any>();
 
       if (verifiedPhone) {
-        const phoneVariants = getSaudiPhoneVariants(verifiedPhone);
-        for (const variant of phoneVariants) {
-          const qMaintPhone = query(collection(db, 'maintenance'), where('customerPhone', '==', variant), limit(100));
+        const phoneVariants = getSaudiPhoneVariants(verifiedPhone).slice(0, 10);
+        if (phoneVariants.length > 0) {
+          const qMaintPhone = query(collection(db, 'maintenance'), where('customerPhone', 'in', phoneVariants), limit(100));
           const snapM = await getDocs(qMaintPhone);
           snapM.forEach(d => bookingsMap.set(d.id, { id: d.id, ...(d.data() as Record<string, any>) }));
         }
