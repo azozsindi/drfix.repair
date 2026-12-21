@@ -1173,6 +1173,9 @@ export const CustomerAuthModal: React.FC = () => {
                           placeholder="مثال: عبدالعزيز سندي"
                           className="w-full min-h-[44px] bg-white/5 border border-white/15 rounded-xl px-4 py-2 text-sm text-white placeholder-gray-500 focus:border-brand-red focus:outline-none transition-all"
                         />
+                        <p className="text-[11px] text-gray-400">
+                          مطلوب لإنشاء حسابك الجديد فقط؛ وفي تسجيل الدخول لاحقاً يكفي رقم الجوال وكلمة المرور.
+                        </p>
                       </div>
 
                       <div className="space-y-1.5">
@@ -1318,7 +1321,9 @@ export const CustomerAuthModal: React.FC = () => {
                   <Phone className="w-5 h-5 text-brand-red" />
                 </div>
                 <p className="text-xs text-gray-300">
-                  مرحباً <span className="font-bold text-white">{otpChallenge?.name}</span>، تم إرسال رمز التوثيق إلى:
+                  {'مرحباً '}
+                  <span className="font-bold text-white">{otpChallenge?.name}</span>
+                  {'، تم إرسال رمز التوثيق إلى:'}
                 </p>
                 <p className="text-base font-mono font-black text-white tracking-widest" dir="ltr">
                   {otpChallenge?.maskedPhone}

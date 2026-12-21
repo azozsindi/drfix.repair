@@ -62,7 +62,7 @@ export const BookingCtaSection: React.FC<BookingCtaSectionProps> = ({
             <h2 className="text-xl sm:text-3xl md:text-4xl font-display font-black text-white italic tracking-tight">
               {isAr ? (
                 <>
-                  احجز موعد صيانتك المتنقلة الآن <span className="text-brand-red">بكبسة زر</span>
+                  احجز موعد صيانتك المتنقلة الآن <span className="text-brand-red">بخطوات بسيطة</span>
                 </>
               ) : (
                 <>

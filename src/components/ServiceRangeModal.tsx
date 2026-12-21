@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { 
   MapPin, 
   Navigation, 
@@ -237,11 +238,16 @@ export const ServiceRangeModal: React.FC<ServiceRangeModalProps> = ({
   // Prevent background scroll when modal is open
   useScrollLock(isOpen);
 
-  if (!isOpen) return null;
-
+  // All hooks MUST run unconditionally on every render (prevents React Error #310)
   const [config, setConfig] = useState<ServiceRangeConfig>(() => {
-    const saved = localStorage.getItem('drfix_service_range_config');
-    return saved ? JSON.parse(saved) : DEFAULT_SERVICE_RANGE_CONFIG;
+    try {
+      const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('drfix_service_range_config') : null;
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && Array.isArray(parsed.zones)) return parsed;
+      }
+    } catch {}
+    return DEFAULT_SERVICE_RANGE_CONFIG;
   });
 
   const [selectedDistrict, setSelectedDistrict] = useState<string>('');
@@ -251,6 +257,27 @@ export const ServiceRangeModal: React.FC<ServiceRangeModalProps> = ({
     initialCoords ? { lat: initialCoords.latitude, lng: initialCoords.longitude } : null
   );
   const [testResult, setTestResult] = useState<ZoneCheckResult | null>(null);
+  const [savedNotice, setSavedNotice] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (initialCoords) {
+      setTestedCoords({ lat: initialCoords.latitude, lng: initialCoords.longitude });
+    }
+  }, [initialCoords]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
+  if (!isOpen || typeof document === 'undefined') return null;
 
   const handleTestDistrict = (district: string) => {
     setSelectedDistrict(district);
@@ -262,13 +289,25 @@ export const ServiceRangeModal: React.FC<ServiceRangeModalProps> = ({
   };
 
   const handleSaveConfig = () => {
-    localStorage.setItem('drfix_service_range_config', JSON.stringify(config));
-    alert('تم حفظ إعدادات نطاق الخدمة والرسوم بنجاح');
+    try {
+      localStorage.setItem('drfix_service_range_config', JSON.stringify(config));
+      setSavedNotice(true);
+      setTimeout(() => setSavedNotice(false), 3000);
+    } catch {}
   };
 
-  return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-2.5 sm:p-4 md:p-6 bg-black/85 backdrop-blur-md overflow-y-auto overscroll-contain">
-      <div className="relative w-full max-w-4xl bg-[#0f0f12] border border-white/15 rounded-2xl sm:rounded-3xl shadow-2xl flex flex-col max-h-[94dvh] sm:max-h-[92vh] overflow-hidden my-auto text-right">
+  return createPortal(
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="نطاق التغطية ورسوم المناطق"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-[9999] flex items-center justify-center p-2.5 sm:p-4 md:p-6 bg-black/85 backdrop-blur-md overflow-y-auto overscroll-contain"
+      dir="rtl"
+    >
+      <div className="relative w-full max-w-4xl bg-[#0f0f12] border border-white/15 rounded-2xl sm:rounded-3xl shadow-2xl flex flex-col max-h-[92dvh] overflow-hidden my-auto text-right">
         
         {/* Header */}
         <div className="px-6 py-4 border-b border-white/10 bg-black/60 backdrop-blur-md flex items-center justify-between shrink-0">
@@ -579,6 +618,9 @@ export const ServiceRangeModal: React.FC<ServiceRangeModalProps> = ({
             <span>يتم تطبيق حساب المسافة والرسوم فورياً عند إدخال موقع العميل</span>
           </div>
           <div className="flex items-center gap-2">
+            {savedNotice && (
+              <span className="text-xs font-bold text-emerald-400 px-2">تم الحفظ بنجاح</span>
+            )}
             {isAdmin && (
               <button
                 type="button"
@@ -599,6 +641,7 @@ export const ServiceRangeModal: React.FC<ServiceRangeModalProps> = ({
         </div>
 
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

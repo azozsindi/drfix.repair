@@ -154,6 +154,15 @@ const ComponentLoadingFallback = () => (
   </div>
 );
 
+const scrollToElementWithOffset = (id: string) => {
+  const el = document.getElementById(id);
+  if (!el) return false;
+  const headerOffset = 112;
+  const targetTop = Math.max(0, el.getBoundingClientRect().top + window.scrollY - headerOffset);
+  window.scrollTo({ top: targetTop, behavior: 'smooth' });
+  return true;
+};
+
 const ScrollManager = () => {
   const location = useLocation();
 
@@ -161,17 +170,13 @@ const ScrollManager = () => {
     if (location.hash) {
       const id = location.hash.replace('#', '');
       let attempts = 0;
-      const maxAttempts = 25;
+      const maxAttempts = 30;
       const interval = setInterval(() => {
         attempts++;
-        const el = document.getElementById(id);
-        if (el) {
-          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          clearInterval(interval);
-        } else if (attempts >= maxAttempts) {
+        if (scrollToElementWithOffset(id) || attempts >= maxAttempts) {
           clearInterval(interval);
         }
-      }, 50);
+      }, 60);
 
       return () => clearInterval(interval);
     } else {
@@ -626,12 +631,12 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   buttonStyle: "solid",
   showHeroImageBadge: true,
   showServices: true,
-  showOffers: true,
+  showOffers: false,
   showGallery: true,
   showTestimonials: true,
   showContact: true,
   showStats: true,
-  showPartners: true,
+  showPartners: false,
   enableCustomerAccounts: true,
   showPrivacyPolicy: true,
   showTermsOfService: true,
@@ -971,7 +976,7 @@ const Ticker = ({ settings }: { settings: AppSettings }) => {
         'غسيل مجاني مع كل صيانة',
         'متاح 24 ساعة طوال الأسبوع',
         'DR. FIX AUTO SERVICES',
-        'فنيين معتمدين حتى موقعك',
+        'فنيون معتمدون حتى موقعك',
         'خدمة سريعة وموثوقة'
       ];
 
@@ -1038,8 +1043,7 @@ const Navbar = ({
   const navLinks = [
     { name: t.nav.home, path: '/' },
     ...(settings.showServices !== false ? [{ name: t.nav.services, path: '/#services' }] : []),
-    ...(settings.showOffers !== false ? [{ name: t.nav.offers, path: '/#offers' }] : []),
-    ...(settings.showPartners !== false ? [{ name: t.nav.partners || 'شركاء النجاح', path: '/partners' }] : []),
+    ...(settings.showPartners === true ? [{ name: t.nav.partners || 'شركاء النجاح', path: '/partners' }] : []),
     ...(settings.showGallery !== false ? [{ name: t.nav.gallery, path: '/#gallery' }] : []),
   ];
 
@@ -1048,13 +1052,21 @@ const Navbar = ({
     if (path.startsWith('/#')) {
       const id = path.replace('/#', '');
       if (location.pathname === '/') {
-        const el = document.getElementById(id);
-        if (el) {
-          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }
+        // Delay slightly so mobile dropdown collapses before calculating offset
+        window.setTimeout(() => {
+          if (scrollToElementWithOffset(id)) {
+            window.history.replaceState(null, '', `/#${id}`);
+          } else {
+            navigate({ pathname: '/', hash: `#${id}` });
+          }
+        }, 140);
       } else {
         navigate({ pathname: '/', hash: `#${id}` });
       }
+    } else if (path === '/' && location.pathname === '/') {
+      window.setTimeout(() => {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }, 100);
     } else {
       navigate(path);
     }
@@ -1609,7 +1621,7 @@ const ServiceCard = React.memo(({ icon: Icon, title, description, onClick }: { i
 });
 
 const STATIC_SERVICES = [
-  { id: 's1', title: 'خدمة من الباب للباب', titleEn: 'Door to Door Service', description: 'نستلم سيارتك من بيتك، نسوي الصيانة اللازمة، نغسلها، ونسلمها لك جاهزة.', descriptionEn: 'We pick up your car, perform maintenance, wash it, and deliver it back.', icon: 'Car' },
+  { id: 's1', title: 'خدمة من الباب للباب', titleEn: 'Door to Door Service', description: 'نستلم سيارتك من موقعك، ونجري الصيانة اللازمة لها، ونغسلها، ثم نعيدها إليك جاهزة.', descriptionEn: 'We pick up your car, perform maintenance, wash it, and deliver it back.', icon: 'Car' },
   { id: 's2', title: 'ميكانيكا عامة', titleEn: 'General Mechanics', description: 'إصلاح المحركات، الجيربوكس، وأنظمة التعليق بأعلى معايير الجودة.', descriptionEn: 'Engine, gearbox, and suspension repairs with high quality standards.', icon: 'Wrench' },
   { id: 's3', title: 'كهرباء وبرمجة', titleEn: 'Electrical & Programming', description: 'فحص كمبيوتر، برمجة مفاتيح، وإصلاح كافة المشاكل الكهربائية المعقدة.', descriptionEn: 'Computer diagnostics, key programming, and complex electrical repairs.', icon: 'Zap' },
   { id: 's4', title: 'تكييف وتبريد', titleEn: 'AC & Cooling', description: 'فحص تسريب الفريون، تعبئة فريون أصلي، وإصلاح الكمبروسر.', descriptionEn: 'Freon leak check, original freon refill, and compressor repair.', icon: 'Cpu' },
@@ -1633,23 +1645,38 @@ const Services = ({ onServiceSelect }: { onServiceSelect: (type: string) => void
   const { t, lang } = useLanguage();
 
   useEffect(() => {
-    const q = query(collection(db, 'services'));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const results: ServiceItem[] = [];
-      snapshot.forEach((doc) => {
-        results.push({ id: doc.id, ...doc.data() } as ServiceItem);
+    let cancelled = false;
+    try {
+      const cachedAt = Number(localStorage.getItem('drfix_cached_services_ts') || '0');
+      const hasCached = Boolean(localStorage.getItem('drfix_cached_services'));
+      if (hasCached && Date.now() - cachedAt < 10 * 60 * 1000) return;
+    } catch {}
+
+    const q = query(collection(db, 'services'), limit(24));
+    getDocs(q)
+      .then((snapshot) => {
+        if (cancelled) return;
+        const results: ServiceItem[] = [];
+        snapshot.forEach((d) => {
+          results.push({ id: d.id, ...d.data() } as ServiceItem);
+        });
+        if (results.length > 0) {
+          setServices(results);
+          try {
+            localStorage.setItem('drfix_cached_services', JSON.stringify(results));
+            localStorage.setItem('drfix_cached_services_ts', String(Date.now()));
+          } catch {}
+        }
+        setLoading(false);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        handleFirestoreError(error, OperationType.LIST, 'services');
+        setLoading(false);
       });
-      setServices(results);
-      try { localStorage.setItem('drfix_cached_services', JSON.stringify(results)); } catch {}
-      setLoading(false);
-    }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'services');
-      if (isFirestoreQuotaError(error)) {
-        try { unsubscribe(); } catch {}
-      }
-      setLoading(false);
-    });
-    return unsubscribe;
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const handleMouseDown = (e: React.MouseEvent) => {
@@ -1716,7 +1743,7 @@ const Services = ({ onServiceSelect }: { onServiceSelect: (type: string) => void
   if (loading) return null;
 
   return (
-    <section id="services" className="py-10 sm:py-16 md:py-24 bg-brand-dark relative overflow-hidden">
+    <section id="services" className="scroll-mt-28 py-10 sm:py-16 md:py-24 bg-brand-dark relative overflow-hidden">
       <div className="max-w-7xl mx-auto px-4 md:px-6">
         <div className="flex flex-col md:flex-row justify-between items-center mb-12 md:mb-16 gap-4">
           <div className={cn("text-center md:text-right", lang === 'en' && "md:text-left")}>
@@ -1928,23 +1955,38 @@ const Gallery = ({ settings }: { settings?: AppSettings }) => {
   const { t, lang } = useLanguage();
 
   useEffect(() => {
+    let cancelled = false;
+    try {
+      const cachedAt = Number(localStorage.getItem('drfix_cached_gallery_ts') || '0');
+      const hasCached = Boolean(localStorage.getItem('drfix_cached_gallery'));
+      if (hasCached && Date.now() - cachedAt < 10 * 60 * 1000) return;
+    } catch {}
+
     const q = query(collection(db, 'gallery'), orderBy('createdAt', 'desc'), limit(8));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const results: GalleryItem[] = [];
-      snapshot.forEach((doc) => {
-        results.push({ id: doc.id, ...doc.data() } as GalleryItem);
+    getDocs(q)
+      .then((snapshot) => {
+        if (cancelled) return;
+        const results: GalleryItem[] = [];
+        snapshot.forEach((d) => {
+          results.push({ id: d.id, ...d.data() } as GalleryItem);
+        });
+        if (results.length > 0) {
+          setItems(results);
+          try {
+            localStorage.setItem('drfix_cached_gallery', JSON.stringify(results));
+            localStorage.setItem('drfix_cached_gallery_ts', String(Date.now()));
+          } catch {}
+        }
+        setLoading(false);
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        handleFirestoreError(error, OperationType.LIST, 'gallery');
+        setLoading(false);
       });
-      setItems(results);
-      try { localStorage.setItem('drfix_cached_gallery', JSON.stringify(results)); } catch {}
-      setLoading(false);
-    }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'gallery');
-      if (isFirestoreQuotaError(error)) {
-        try { unsubscribe(); } catch {}
-      }
-      setLoading(false);
-    });
-    return unsubscribe;
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const allItems = React.useMemo(() => {
@@ -1973,7 +2015,7 @@ const Gallery = ({ settings }: { settings?: AppSettings }) => {
   if (loading) return null;
 
   return (
-    <section id="gallery" className="py-10 sm:py-16 md:py-24 bg-brand-dark">
+    <section id="gallery" className="scroll-mt-28 py-10 sm:py-16 md:py-24 bg-brand-dark">
       <div className="max-w-7xl mx-auto px-4 md:px-6">
         <div className={cn("text-center mb-12 sm:mb-16", lang === 'en' && "md:text-left")}>
           <h2 className="text-2xl md:text-4xl font-display font-black mb-3 italic uppercase">
@@ -2030,23 +2072,36 @@ const BookingForm = ({
   existingBookings?: MaintenanceRecord[];
   onOpenWorkflowGuide?: () => void;
 }) => {
+  const BOOKING_DRAFT_KEY = 'drfix_booking_draft_v1';
+  const loadBookingDraft = () => {
+    try {
+      const raw = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(BOOKING_DRAFT_KEY) : null;
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  };
+  const initialDraft = React.useMemo(() => loadBookingDraft(), []);
+
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [bookingError, setBookingError] = useState<string | null>(null);
+  const [validationSummary, setValidationSummary] = useState<string[]>([]);
+  const [locationFieldError, setLocationFieldError] = useState<string | null>(null);
   const [confirmedBookingId, setConfirmedBookingId] = useState<string | null>(null);
-  const [coords, setCoords] = useState<{ latitude: number; longitude: number } | null>(null);
+  const [coords, setCoords] = useState<{ latitude: number; longitude: number } | null>(() => initialDraft?.coords || null);
   const [locating, setLocating] = useState(false);
-  const [locationName, setLocationName] = useState('');
+  const [locationName, setLocationName] = useState<string>(() => initialDraft?.locationName || '');
   const [locationError, setLocationError] = useState<string | null>(null);
   const [showLocationHelp, setShowLocationHelp] = useState(false);
 
   // Booking Date Selection States
-  const [selectedServiceDate, setSelectedServiceDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
-  const [selectedTimeSlot, setSelectedTimeSlot] = useState<string>('');
-  const [isImmediateBooking, setIsImmediateBooking] = useState<boolean>(false);
+  const [selectedServiceDate, setSelectedServiceDate] = useState<string>(() => initialDraft?.selectedServiceDate || new Date().toISOString().split('T')[0]);
+  const [selectedTimeSlot, setSelectedTimeSlot] = useState<string>(() => initialDraft?.selectedTimeSlot || '');
+  const [isImmediateBooking, setIsImmediateBooking] = useState<boolean>(() => Boolean(initialDraft?.isImmediateBooking));
 
   // Step 2: Inline Vehicle Registration & Saved Vehicle Selection States
-  const [selectedCarId, setSelectedCarId] = useState<string>('');
+  const [selectedCarId, setSelectedCarId] = useState<string>(() => initialDraft?.selectedCarId || '');
   const [showInlineAddCar, setShowInlineAddCar] = useState<boolean>(false);
   const [newCarMake, setNewCarMake] = useState<string>('');
   const [newCarModel, setNewCarModel] = useState<string>('');
@@ -2054,12 +2109,57 @@ const BookingForm = ({
   const [newCarPlate, setNewCarPlate] = useState<string>('');
   const [savingCar, setSavingCar] = useState<boolean>(false);
   const [carFormError, setCarFormError] = useState<string | null>(null);
+  const [carFieldErrors, setCarFieldErrors] = useState<{ make?: string; model?: string; year?: string }>({});
   
   const { t, lang } = useLanguage();
   const { customer, openAuthModal, setIsPortalOpen, addCar } = useCustomer();
-  const { register, handleSubmit, reset, setValue, formState: { errors } } = useForm<BookingFormData>();
+  const { register, handleSubmit, reset, setValue, watch, formState: { errors } } = useForm<BookingFormData>({
+    defaultValues: {
+      serviceType: initialDraft?.serviceType || '',
+      description: initialDraft?.description || '',
+      customerName: initialDraft?.customerName || '',
+      phone: initialDraft?.phone || ''
+    }
+  });
+
+  const watchedServiceType = watch('serviceType');
+  const watchedDescription = watch('description');
+  const watchedCustomerName = watch('customerName');
+
+  // Auto-save form draft to sessionStorage so no input is lost on accidental reload or error
+  React.useEffect(() => {
+    if (isSubmitted) return;
+    try {
+      sessionStorage.setItem(
+        BOOKING_DRAFT_KEY,
+        JSON.stringify({
+          serviceType: watchedServiceType || '',
+          description: watchedDescription || '',
+          customerName: watchedCustomerName || '',
+          locationName,
+          coords,
+          selectedServiceDate,
+          selectedTimeSlot,
+          isImmediateBooking,
+          selectedCarId
+        })
+      );
+    } catch {}
+  }, [
+    isSubmitted,
+    watchedServiceType,
+    watchedDescription,
+    watchedCustomerName,
+    locationName,
+    coords,
+    selectedServiceDate,
+    selectedTimeSlot,
+    isImmediateBooking,
+    selectedCarId
+  ]);
 
   const notifiedBookingIdsRef = React.useRef<Set<string>>(new Set());
+  const validationSummaryRef = React.useRef<HTMLDivElement | null>(null);
   const isAccountVerified = Boolean(customer && customer.phoneVerified !== false);
   const savedCars = React.useMemo(() => (Array.isArray(customer?.cars) ? customer!.cars : []), [customer]);
 
@@ -2097,14 +2197,21 @@ const BookingForm = ({
     const yr = newCarYear.trim();
     const pl = newCarPlate.trim();
 
-    if (!mk || !md || !yr) {
+    const nextFieldErrors: { make?: string; model?: string; year?: string } = {};
+    if (!mk) nextFieldErrors.make = lang === 'ar' ? 'يرجى إدخال ماركة السيارة (مثال: تويوتا).' : 'Please enter car make.';
+    if (!md) nextFieldErrors.model = lang === 'ar' ? 'يرجى إدخال موديل السيارة (مثال: كامري).' : 'Please enter car model.';
+    if (!yr) nextFieldErrors.year = lang === 'ar' ? 'يرجى إدخال سنة الصنع (مثال: 2023).' : 'Please enter car year.';
+
+    if (Object.keys(nextFieldErrors).length > 0) {
+      setCarFieldErrors(nextFieldErrors);
       setCarFormError(
         lang === 'ar'
-          ? 'يرجى إدخال ماركة السيارة والموديل وسنة الصنع.'
-          : 'Please enter car make, model, and year.'
+          ? 'يرجى إكمال الحقول المطلوبة الموضحة أدناه قبل حفظ السيارة.'
+          : 'Please complete the required fields below.'
       );
       return;
     }
+    setCarFieldErrors({});
 
     setSavingCar(true);
     const ok = await addCar({
@@ -2297,8 +2404,31 @@ const BookingForm = ({
     );
   };
 
+  const onInvalidSubmit = (formErrors: Record<string, any>) => {
+    const msgs: string[] = [];
+    if (formErrors.serviceType?.message) msgs.push(String(formErrors.serviceType.message));
+    if (formErrors.description?.message) msgs.push(String(formErrors.description.message));
+    if (!coords && locationName.trim().length < 3) {
+      const locMsg = lang === 'ar'
+        ? 'يرجى تحديد موقع السيارة عبر GPS أو الخريطة أو كتابة اسم الحي والعنوان.'
+        : 'Please set your vehicle location via GPS, map, or address.';
+      setLocationFieldError(locMsg);
+      msgs.push(locMsg);
+    } else {
+      setLocationFieldError(null);
+    }
+    if (formErrors.customerName?.message) msgs.push(String(formErrors.customerName.message));
+    if (formErrors.phone?.message) msgs.push(String(formErrors.phone.message));
+    setValidationSummary(msgs);
+    window.setTimeout(() => {
+      validationSummaryRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 50);
+  };
+
   const onSubmit = async (data: BookingFormData) => {
     if (isLoading) return;
+    setValidationSummary([]);
+    setLocationFieldError(null);
 
     if (!customer || customer.phoneVerified === false) {
       setBookingError(
@@ -2329,16 +2459,28 @@ const BookingForm = ({
       return;
     }
 
+    if (!coords && locationName.trim().length < 3) {
+      const locMsg = lang === 'ar'
+        ? 'يرجى تحديد موقع السيارة عبر GPS أو الخريطة أو كتابة اسم الحي والعنوان.'
+        : 'Please set your vehicle location via GPS, map, or address.';
+      setLocationFieldError(locMsg);
+      setValidationSummary([locMsg]);
+      window.setTimeout(() => {
+        validationSummaryRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 50);
+      return;
+    }
+
     const rawPhone = customer.phone || data.phone || '';
     const cleanPhone = unifySaudiPhone(normalizeCredentialsInput(rawPhone)) || normalizeCredentialsInput(rawPhone);
 
     // Validate phone number
     if (!cleanPhone || cleanPhone.length < 8) {
-      setBookingError(
-        lang === 'ar'
-          ? 'يرجى إدخال رقم جوال صحيح للتواصل وتأكيد موعد استلام السيارة.'
-          : 'Please enter a valid mobile number.'
-      );
+      const phoneMsg = lang === 'ar'
+        ? 'يرجى إدخال رقم جوال صحيح للتواصل وتأكيد موعد استلام السيارة.'
+        : 'Please enter a valid mobile number.';
+      setBookingError(phoneMsg);
+      setValidationSummary([phoneMsg]);
       return;
     }
 
@@ -2554,6 +2696,7 @@ const BookingForm = ({
       // 3. Complete booking directly inside the customer's account (no WhatsApp redirect)
       setIsLoading(false);
       setIsSubmitted(true);
+      try { sessionStorage.removeItem(BOOKING_DRAFT_KEY); } catch {}
       reset({
         customerName: customer.name || '',
         phone: customer.phone || ''
@@ -2561,6 +2704,8 @@ const BookingForm = ({
       setCoords(null);
       setLocationName('');
       setLocationError(null);
+      setLocationFieldError(null);
+      setValidationSummary([]);
       setShowLocationHelp(false);
 
     } catch (dbError) {
@@ -2575,12 +2720,7 @@ const BookingForm = ({
   return (
     <section id="booking" className="py-8 sm:py-14 md:py-24 pb-32 sm:pb-36 relative overflow-hidden">
       <div className="max-w-4xl mx-auto px-3 xs:px-4 md:px-6 relative z-10">
-        <motion.div 
-          whileHover={{ rotateX: 1, rotateY: -1 }}
-          transition={{ type: "spring", stiffness: 300, damping: 20 }}
-          className="glass-card p-3.5 xs:p-5 sm:p-6 md:p-10 lg:p-12 border-brand-red/20 shadow-2xl relative"
-          style={{ transformStyle: 'preserve-3d' }}
-        >
+        <div className="glass-card p-3.5 xs:p-5 sm:p-6 md:p-10 lg:p-12 border-brand-red/20 shadow-2xl relative">
           {/* Back to Home Link */}
           <div className="mb-6 pb-4 border-b border-white/10 flex items-center justify-start">
             <Link
@@ -2758,41 +2898,62 @@ const BookingForm = ({
                 </div>
               )}
 
-              <form onSubmit={handleSaveInlineCar} className="space-y-4 max-w-2xl mx-auto">
+              <form onSubmit={handleSaveInlineCar} noValidate className="space-y-4 max-w-2xl mx-auto">
                 <div className="grid sm:grid-cols-2 gap-3.5">
                   <div className="space-y-1.5">
                     <label className="text-xs font-bold text-gray-300 block">{t.booking.carMake} *</label>
                     <input
                       type="text"
-                      required
                       value={newCarMake}
-                      onChange={(e) => setNewCarMake(e.target.value)}
+                      onChange={(e) => {
+                        setNewCarMake(e.target.value);
+                        if (carFieldErrors.make) setCarFieldErrors(prev => ({ ...prev, make: undefined }));
+                      }}
                       placeholder={t.booking.carMakePlaceholder}
-                      className="w-full min-h-[46px] bg-white/5 border border-white/15 rounded-xl px-4 py-2.5 text-sm text-white focus:border-brand-red focus:outline-none"
+                      aria-invalid={Boolean(carFieldErrors.make)}
+                      className={cn(
+                        "w-full min-h-[46px] bg-white/5 border rounded-xl px-4 py-2.5 text-sm text-white focus:border-brand-red focus:outline-none",
+                        carFieldErrors.make ? "border-red-500 ring-1 ring-red-500/40" : "border-white/15"
+                      )}
                     />
+                    {carFieldErrors.make && <p className="text-xs text-red-400 font-bold">{carFieldErrors.make}</p>}
                   </div>
                   <div className="space-y-1.5">
                     <label className="text-xs font-bold text-gray-300 block">{t.booking.carModel} *</label>
                     <input
                       type="text"
-                      required
                       value={newCarModel}
-                      onChange={(e) => setNewCarModel(e.target.value)}
+                      onChange={(e) => {
+                        setNewCarModel(e.target.value);
+                        if (carFieldErrors.model) setCarFieldErrors(prev => ({ ...prev, model: undefined }));
+                      }}
                       placeholder={t.booking.carModelPlaceholder}
-                      className="w-full min-h-[46px] bg-white/5 border border-white/15 rounded-xl px-4 py-2.5 text-sm text-white focus:border-brand-red focus:outline-none"
+                      aria-invalid={Boolean(carFieldErrors.model)}
+                      className={cn(
+                        "w-full min-h-[46px] bg-white/5 border rounded-xl px-4 py-2.5 text-sm text-white focus:border-brand-red focus:outline-none",
+                        carFieldErrors.model ? "border-red-500 ring-1 ring-red-500/40" : "border-white/15"
+                      )}
                     />
+                    {carFieldErrors.model && <p className="text-xs text-red-400 font-bold">{carFieldErrors.model}</p>}
                   </div>
                   <div className="space-y-1.5">
                     <label className="text-xs font-bold text-gray-300 block">{t.booking.carYear} *</label>
                     <input
                       type="text"
-                      required
                       inputMode="numeric"
                       value={newCarYear}
-                      onChange={(e) => setNewCarYear(e.target.value)}
+                      onChange={(e) => {
+                        setNewCarYear(e.target.value);
+                        if (carFieldErrors.year) setCarFieldErrors(prev => ({ ...prev, year: undefined }));
+                      }}
                       placeholder={t.booking.carYearPlaceholder}
-                      className="w-full min-h-[46px] bg-white/5 border border-white/15 rounded-xl px-4 py-2.5 text-sm text-white focus:border-brand-red focus:outline-none"
+                      aria-invalid={Boolean(carFieldErrors.year)}
+                      className={cn(
+                        "w-full min-h-[46px] bg-white/5 border rounded-xl px-4 py-2.5 text-sm text-white focus:border-brand-red focus:outline-none",
+                        carFieldErrors.year ? "border-red-500 ring-1 ring-red-500/40" : "border-white/15"
+                      )}
                     />
+                    {carFieldErrors.year && <p className="text-xs text-red-400 font-bold">{carFieldErrors.year}</p>}
                   </div>
                   <div className="space-y-1.5">
                     <label className="text-xs font-bold text-gray-300 block">
@@ -2823,7 +2984,25 @@ const BookingForm = ({
               </form>
             </div>
           ) : (
-          <form onSubmit={handleSubmit(onSubmit)} className="space-y-6 md:space-y-8 animate-fadeIn">
+          <form onSubmit={handleSubmit(onSubmit, onInvalidSubmit)} noValidate className="space-y-6 md:space-y-8 animate-fadeIn">
+            {/* Validation Error Summary Banner */}
+            {validationSummary.length > 0 && (
+              <div
+                ref={validationSummaryRef}
+                role="alert"
+                className="p-4 rounded-2xl bg-red-500/12 border border-red-500/40 text-red-200 space-y-2 text-right animate-fadeIn"
+              >
+                <div className="flex items-center gap-2 font-bold text-sm text-red-300">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
+                  <span>{lang === 'ar' ? 'يرجى إكمال الحقول المطلوبة التالية قبل تأكيد الحجز:' : 'Please complete the following required fields:'}</span>
+                </div>
+                <ul className="list-disc list-inside space-y-1 text-xs text-red-200/90 pr-1">
+                  {validationSummary.map((msg, idx) => (
+                    <li key={idx}>{msg}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
             {/* Step 3: Verified Account & Registered Vehicle Selection */}
             <div className="p-4 sm:p-5 rounded-2xl bg-white/[0.04] border border-brand-red/30 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2951,10 +3130,16 @@ const BookingForm = ({
             </div>
 
             <div className="space-y-2">
-              <label className="text-xs md:text-sm font-display font-bold text-gray-400 uppercase tracking-wider">{t.booking.serviceType}</label>
+              <label className="text-xs md:text-sm font-display font-bold text-gray-400 uppercase tracking-wider">{t.booking.serviceType} *</label>
               <select 
-                {...register('serviceType', { required: true })}
-                className="w-full min-h-[48px] bg-white/5 border border-white/10 rounded-xl px-3.5 sm:px-4 py-3 focus:border-brand-red focus:outline-none transition-all appearance-none text-sm md:text-base text-white"
+                {...register('serviceType', {
+                  required: lang === 'ar' ? 'يرجى اختيار نوع الخدمة المطلوبة.' : 'Please select a service type.'
+                })}
+                aria-invalid={Boolean(errors.serviceType)}
+                className={cn(
+                  "w-full min-h-[48px] bg-white/5 border rounded-xl px-3.5 sm:px-4 py-3 focus:border-brand-red focus:outline-none transition-all appearance-none text-sm md:text-base text-white",
+                  errors.serviceType ? "border-red-500 ring-1 ring-red-500/40" : "border-white/10"
+                )}
               >
                 <option value="" className="bg-brand-black">{t.booking.selectService}</option>
                 {selectedService && !['home-service', 'mechanic', 'electric', 'programming', 'bodywork', 'maintenance', 'ac', 'brakes', 'inspection', 'tires', 'battery', 'detailing', 'other'].includes(normalizeServiceType(selectedService)) && (
@@ -2974,38 +3159,75 @@ const BookingForm = ({
                 <option value="detailing" className="bg-brand-black">{t.booking.services.detailing}</option>
                 <option value="other" className="bg-brand-black">{t.booking.services.other}</option>
               </select>
+              {errors.serviceType && (
+                <p className="text-xs text-red-400 font-bold flex items-center gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{String(errors.serviceType.message)}</span>
+                </p>
+              )}
             </div>
 
             <div className="space-y-2">
-              <label className="text-xs md:text-sm font-display font-bold text-gray-400 uppercase tracking-wider">{t.booking.problemDesc}</label>
+              <label className="text-xs md:text-sm font-display font-bold text-gray-400 uppercase tracking-wider">{t.booking.problemDesc} *</label>
               <textarea 
-                {...register('description', { required: true })}
+                {...register('description', {
+                  required: lang === 'ar' ? 'يرجى كتابة وصف مختصر للمشكلة أو الصيانة المطلوبة.' : 'Please describe the issue or service needed.',
+                  minLength: {
+                    value: 5,
+                    message: lang === 'ar' ? 'يرجى كتابة وصف أوضح (5 أحرف على الأقل).' : 'Please enter at least 5 characters.'
+                  }
+                })}
                 rows={3}
+                aria-invalid={Boolean(errors.description)}
                 placeholder={t.booking.problemDescPlaceholder}
-                className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 focus:border-brand-red focus:outline-none transition-all resize-none text-sm md:text-base text-white"
+                className={cn(
+                  "w-full bg-white/5 border rounded-xl px-4 py-3 focus:border-brand-red focus:outline-none transition-all resize-none text-sm md:text-base text-white",
+                  errors.description ? "border-red-500 ring-1 ring-red-500/40" : "border-white/10"
+                )}
               />
+              {errors.description && (
+                <p className="text-xs text-red-400 font-bold flex items-center gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{String(errors.description.message)}</span>
+                </p>
+              )}
             </div>
 
             {/* Interactive Location Picker with GPS, District selector and Map */}
-            <InteractiveLocationPicker
-              coords={coords}
-              locationName={locationName}
-              locating={locating}
-              locationError={locationError}
-              onGetLocation={handleGetLocation}
-              onClearLocation={() => {
-                setCoords(null);
-                setLocationName('');
-                setLocationError(null);
-              }}
-              onLocationNameChange={(val) => setLocationName(val)}
-              onSelectDistrict={(district) => {
-                setCoords({ latitude: district.lat, longitude: district.lng });
-                setLocationName(lang === 'ar' ? `جدة - حي ${district.nameAr}` : `Jeddah - ${district.nameEn} District`);
-                setLocationError(null);
-              }}
-              lang={lang}
-            />
+            <Suspense fallback={<div className="p-4 rounded-2xl bg-white/5 text-xs text-gray-400 text-center">جاري تحميل أداة تحديد الموقع...</div>}>
+              <InteractiveLocationPicker
+                coords={coords}
+                locationName={locationName}
+                locating={locating}
+                locationError={locationError}
+                validationError={locationFieldError}
+                onGetLocation={handleGetLocation}
+                onSetCoords={(nextCoords) => {
+                  setCoords(nextCoords);
+                  if (nextCoords) setLocationFieldError(null);
+                }}
+                onSetLocationName={(val) => {
+                  setLocationName(val);
+                  if (val.trim().length >= 3) setLocationFieldError(null);
+                }}
+                onClearLocation={() => {
+                  setCoords(null);
+                  setLocationName('');
+                  setLocationError(null);
+                }}
+                onLocationNameChange={(val) => {
+                  setLocationName(val);
+                  if (val.trim().length >= 3) setLocationFieldError(null);
+                }}
+                onSelectDistrict={(district) => {
+                  setCoords({ latitude: district.lat, longitude: district.lng });
+                  setLocationName(lang === 'ar' ? `جدة - ${district.nameAr}` : `Jeddah - ${district.nameEn}`);
+                  setLocationError(null);
+                  setLocationFieldError(null);
+                }}
+                lang={lang}
+              />
+            </Suspense>
 
             {/* Booking Date & Time Slots with Available Slots indicator */}
             <BookingTimeSlotPicker
@@ -3033,32 +3255,53 @@ const BookingForm = ({
 
             <div className="grid sm:grid-cols-2 gap-3.5 sm:gap-4 md:gap-6">
               <div className="space-y-2">
-                <label className="text-xs md:text-sm font-display font-bold text-gray-400 uppercase tracking-wider">{t.booking.customerName}</label>
+                <label className="text-xs md:text-sm font-display font-bold text-gray-400 uppercase tracking-wider">{t.booking.customerName} *</label>
                 <input 
-                  {...register('customerName')}
+                  {...register('customerName', {
+                    required: lang === 'ar' ? 'يرجى إدخال اسم العميل.' : 'Please enter your name.'
+                  })}
                   defaultValue={customer.name || ''}
                   placeholder={t.booking.customerNamePlaceholder}
                   autoComplete="name"
-                  className="w-full min-h-[48px] bg-white/5 border border-white/10 rounded-xl px-3.5 sm:px-4 py-3 focus:border-brand-red focus:outline-none transition-all text-sm md:text-base text-white"
+                  aria-invalid={Boolean(errors.customerName)}
+                  className={cn(
+                    "w-full min-h-[48px] bg-white/5 border rounded-xl px-3.5 sm:px-4 py-3 focus:border-brand-red focus:outline-none transition-all text-sm md:text-base text-white",
+                    errors.customerName ? "border-red-500 ring-1 ring-red-500/40" : "border-white/10"
+                  )}
                 />
+                {errors.customerName && (
+                  <p className="text-xs text-red-400 font-bold flex items-center gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{String(errors.customerName.message)}</span>
+                  </p>
+                )}
               </div>
               <div className="space-y-2">
                 <label className="text-xs md:text-sm font-display font-bold text-gray-400 uppercase tracking-wider flex items-center justify-between">
-                  <span>{t.booking.phone}</span>
+                  <span>{t.booking.phone} *</span>
                   <span className="text-[10px] text-emerald-400 font-bold normal-case">
                     {lang === 'ar' ? 'موثّق بحسابك' : 'Verified'}
                   </span>
                 </label>
                 <input 
-                  {...register('phone', { required: true })}
+                  {...register('phone', {
+                    required: lang === 'ar' ? 'رقم الجوال مطلوب لتأكيد الموعد.' : 'Mobile number is required.'
+                  })}
                   type="tel"
                   readOnly
                   defaultValue={customer.phone || ''}
                   placeholder={t.booking.phonePlaceholder}
                   autoComplete="tel"
                   dir="ltr"
+                  aria-invalid={Boolean(errors.phone)}
                   className="w-full min-h-[48px] bg-white/[0.03] border border-emerald-500/30 rounded-xl px-3.5 sm:px-4 py-3 text-sm md:text-base text-gray-200 font-mono cursor-not-allowed"
                 />
+                {errors.phone && (
+                  <p className="text-xs text-red-400 font-bold flex items-center gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{String(errors.phone.message)}</span>
+                  </p>
+                )}
               </div>
             </div>
 
@@ -3153,7 +3396,7 @@ const BookingForm = ({
               </motion.div>
             )}
           </AnimatePresence>
-        </motion.div>
+        </div>
       </div>
     </section>
   );
@@ -3339,10 +3582,7 @@ const Footer = React.memo(({ settings, isAdmin, visitorCount }: { settings: AppS
             {settings.showServices !== false && (
               <li><Link to="/services" className="hover:text-brand-red transition-colors">{t.nav.services}</Link></li>
             )}
-            {settings.showOffers !== false && (
-              <li><Link to="/offers" className="hover:text-brand-red transition-colors">{t.nav.offers}</Link></li>
-            )}
-            {settings.showPartners !== false && (
+            {settings.showPartners === true && (
               <li><Link to="/partners" className="hover:text-brand-red transition-colors">{t.nav.partners || (lang === 'ar' ? 'شركاء النجاح' : 'Success Partners')}</Link></li>
             )}
             {settings.showGallery !== false && (
@@ -3933,51 +4173,64 @@ function MainContent() {
   });
 
   useEffect(() => {
-    // Listen for settings & visitor count updates in a single unified listener
-    const statsRef = doc(db, 'stats', 'global');
-    const unsubscribe = onSnapshot(statsRef, (docSnap) => {
-      if (docSnap.exists()) {
-        const raw = docSnap.data();
-        if (typeof raw.visitorCount === 'number') {
-          setVisitorCount(raw.visitorCount);
-          try { localStorage.setItem('drfix_cached_visitors', String(raw.visitorCount)); } catch {}
-        }
-        const data = raw as AppSettings;
-        const merged = { ...DEFAULT_APP_SETTINGS, ...data };
-        setSettings(merged);
-        try {
-          localStorage.setItem('drfix_app_settings', JSON.stringify(merged));
-        } catch {
-          try {
-            // If quota limit exceeded due to large base64 strings, store critical visual keys
-            const trimmed: Partial<AppSettings> = {
-              siteName: data.siteName || DEFAULT_APP_SETTINGS.siteName,
-              heroTitle: data.heroTitle || DEFAULT_APP_SETTINGS.heroTitle,
-              heroSubtitle: data.heroSubtitle || DEFAULT_APP_SETTINGS.heroSubtitle,
-              heroBadge: data.heroBadge,
-              heroButtonText: data.heroButtonText || DEFAULT_APP_SETTINGS.heroButtonText,
-              logoUrl: data.logoUrl || DEFAULT_APP_SETTINGS.logoUrl,
-              heroImageUrl: data.heroImageUrl || DEFAULT_APP_SETTINGS.heroImageUrl,
-              heroImageFit: data.heroImageFit || DEFAULT_APP_SETTINGS.heroImageFit,
-              whatsapp: data.whatsapp || DEFAULT_APP_SETTINGS.whatsapp,
-              phone: data.phone || DEFAULT_APP_SETTINGS.phone,
-              tickerText: data.tickerText,
-              showHeroImageBadge: data.showHeroImageBadge,
-              heroImageBadgeTitle: data.heroImageBadgeTitle,
-              heroImageBadgeSubtitle: data.heroImageBadgeSubtitle
-            };
-            localStorage.setItem('drfix_app_settings', JSON.stringify(trimmed));
-          } catch {}
-        }
-      }
-    }, (error) => {
-      handleFirestoreError(error, OperationType.GET, 'stats/global');
-      if (isFirestoreQuotaError(error)) {
-        try { unsubscribe(); } catch {}
-      }
-    });
+    // Load settings & visitor count with 5-minute TTL cache (avoids burning Firestore daily read units)
+    let cancelled = false;
+    try {
+      const cachedAt = Number(localStorage.getItem('drfix_app_settings_ts') || '0');
+      const hasCached = Boolean(localStorage.getItem('drfix_app_settings'));
+      if (hasCached && Date.now() - cachedAt < 5 * 60 * 1000) return;
+    } catch {}
 
-    return unsubscribe;
+    const statsRef = doc(db, 'stats', 'global');
+    getDoc(statsRef)
+      .then((docSnap) => {
+        if (cancelled) return;
+        if (docSnap.exists()) {
+          const raw = docSnap.data();
+          if (typeof raw.visitorCount === 'number') {
+            setVisitorCount(raw.visitorCount);
+            try { localStorage.setItem('drfix_cached_visitors', String(raw.visitorCount)); } catch {}
+          }
+          const data = raw as AppSettings;
+          const merged = { ...DEFAULT_APP_SETTINGS, ...data };
+          setSettings(merged);
+          try {
+            localStorage.setItem('drfix_app_settings', JSON.stringify(merged));
+            localStorage.setItem('drfix_app_settings_ts', String(Date.now()));
+          } catch {
+            try {
+              const trimmed: Partial<AppSettings> = {
+                siteName: data.siteName || DEFAULT_APP_SETTINGS.siteName,
+                heroTitle: data.heroTitle || DEFAULT_APP_SETTINGS.heroTitle,
+                heroSubtitle: data.heroSubtitle || DEFAULT_APP_SETTINGS.heroSubtitle,
+                heroBadge: data.heroBadge,
+                heroButtonText: data.heroButtonText || DEFAULT_APP_SETTINGS.heroButtonText,
+                logoUrl: data.logoUrl || DEFAULT_APP_SETTINGS.logoUrl,
+                heroImageUrl: data.heroImageUrl || DEFAULT_APP_SETTINGS.heroImageUrl,
+                heroImageFit: data.heroImageFit || DEFAULT_APP_SETTINGS.heroImageFit,
+                whatsapp: data.whatsapp || DEFAULT_APP_SETTINGS.whatsapp,
+                phone: data.phone || DEFAULT_APP_SETTINGS.phone,
+                tickerText: data.tickerText,
+                showPartners: data.showPartners === true,
+                showOffers: false,
+                showHeroImageBadge: data.showHeroImageBadge,
+                heroImageBadgeTitle: data.heroImageBadgeTitle,
+                heroImageBadgeSubtitle: data.heroImageBadgeSubtitle
+              };
+              localStorage.setItem('drfix_app_settings', JSON.stringify(trimmed));
+              localStorage.setItem('drfix_app_settings_ts', String(Date.now()));
+            } catch {}
+          }
+        }
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        handleFirestoreError(error, OperationType.GET, 'stats/global');
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const [partners, setPartners] = useState<Partner[]>(() => {
@@ -3991,32 +4244,46 @@ function MainContent() {
   });
 
   useEffect(() => {
-    const q = query(collection(db, 'partners'), orderBy('order', 'asc'));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      if (!snapshot.empty) {
-        const list = snapshot.docs.map(doc => ({ id: doc.id, ...(doc.data() as any) } as Partner));
-        setPartners(list);
-        try {
-          localStorage.setItem('drfix_partners', JSON.stringify(list));
-        } catch {}
-      } else {
-        setPartners(DEFAULT_PARTNERS);
-      }
-    }, (error) => {
-      if (isFirestoreQuotaError(error)) {
-        try { unsubscribe(); } catch {}
-      }
-      console.warn('Partners fetch fallback in MainContent:', error);
-      setPartners(DEFAULT_PARTNERS);
-    });
+    if (settings.showPartners !== true) return;
+    let cancelled = false;
+    try {
+      const cachedAt = Number(localStorage.getItem('drfix_partners_ts') || '0');
+      const hasCached = Boolean(localStorage.getItem('drfix_partners'));
+      if (hasCached && Date.now() - cachedAt < 10 * 60 * 1000) return;
+    } catch {}
 
-    return unsubscribe;
-  }, []);
+    const q = query(collection(db, 'partners'), orderBy('order', 'asc'), limit(24));
+    getDocs(q)
+      .then((snapshot) => {
+        if (cancelled) return;
+        if (!snapshot.empty) {
+          const list = snapshot.docs.map(d => ({ id: d.id, ...(d.data() as any) } as Partner));
+          setPartners(list);
+          try {
+            localStorage.setItem('drfix_partners', JSON.stringify(list));
+            localStorage.setItem('drfix_partners_ts', String(Date.now()));
+          } catch {}
+        } else {
+          setPartners(DEFAULT_PARTNERS);
+        }
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        console.warn('Partners fetch fallback in MainContent:', error);
+        setPartners(DEFAULT_PARTNERS);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.showPartners]);
 
   useEffect(() => {
-    // Scroll to top on route change
-    window.scrollTo(0, 0);
-  }, [location.pathname]);
+    // Only reset scroll to top when there is no target section hash (#services / #gallery)
+    if (!location.hash) {
+      window.scrollTo(0, 0);
+    }
+  }, [location.pathname, location.hash]);
 
   // Deep linking: Direct modal opening for tracking link (?track=BOOKING_ID)
   const [trackBookingRecord, setTrackBookingRecord] = useState<MaintenanceRecord | null>(null);
@@ -4305,7 +4572,6 @@ function MainContent() {
               <Hero settings={settings} />
               {(settings.showStats !== false) && <Stats />}
               {(settings.showServices !== false) && <Services onServiceSelect={handleServiceSelect} />}
-              {(settings.showOffers !== false) && <Offers onOfferSelect={handleOfferSelect} />}
               {(settings.showGallery !== false) && <Gallery settings={settings} />}
               <Process />
               <BookingCtaSection lang={lang} whatsapp={settings.whatsapp} />
@@ -4314,9 +4580,9 @@ function MainContent() {
             </>
           } />
           <Route path="/services" element={settings.showServices !== false ? <Services onServiceSelect={handleServiceSelect} /> : <Navigate to="/" replace />} />
-          <Route path="/offers" element={settings.showOffers !== false ? <Offers onOfferSelect={handleOfferSelect} /> : <Navigate to="/" replace />} />
+          <Route path="/offers" element={<Navigate to="/" replace />} />
           <Route path="/partners" element={
-            settings.showPartners !== false ? (
+            settings.showPartners === true ? (
               <Suspense fallback={<ComponentLoadingFallback />}>
                 <PartnersPage 
                   partners={partners} 
@@ -4444,8 +4710,9 @@ interface ErrorBoundaryState {
   error: Error | null;
 }
 
-class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
+class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   declare props: ErrorBoundaryProps;
+  declare setState: (state: Partial<ErrorBoundaryState>) => void;
   public state: ErrorBoundaryState = {
     hasError: false,
     error: null,
@@ -4462,10 +4729,35 @@ class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundarySta
   public render() {
     if (this.state.hasError) {
       return (
-        <div style={{ padding: '20px', color: 'white', background: '#0a0a0a', minHeight: '100vh', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
-          <h1 style={{ color: '#E31E24', marginBottom: '10px' }}>عذراً، حدث خطأ غير متوقع</h1>
-          <p style={{ color: '#888', maxWidth: '500px' }}>{this.state.error?.message}</p>
-          <button onClick={() => window.location.reload()} style={{ marginTop: '20px', padding: '12px 24px', background: '#E31E24', color: 'white', border: 'none', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold' }}>إعادة تحميل الصفحة</button>
+        <div
+          dir="rtl"
+          className="min-h-screen bg-[#0a0a0a] text-white flex flex-col items-center justify-center p-6 text-center"
+        >
+          <div className="max-w-md w-full bg-[#121216] border border-white/10 rounded-3xl p-7 shadow-2xl space-y-4">
+            <div className="w-14 h-14 rounded-2xl bg-[#E31E24]/15 border border-[#E31E24]/30 text-[#E31E24] flex items-center justify-center mx-auto text-2xl font-black">
+              !
+            </div>
+            <h1 className="text-xl font-black text-white">عذراً، حدث خلل مؤقت في عرض الصفحة</h1>
+            <p className="text-sm text-gray-300 leading-relaxed">
+              لا تقلق، يتم حفظ بيانات نموذج الحجز تلقائياً حتى لا تضيع مدخلاتك. يمكنك المتابعة الآن أو إعادة تحميل الصفحة.
+            </p>
+            <div className="flex flex-col sm:flex-row gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => this.setState({ hasError: false, error: null })}
+                className="flex-1 py-3 px-4 rounded-xl bg-[#E31E24] hover:bg-red-700 text-white font-bold text-sm transition-colors cursor-pointer"
+              >
+                متابعة بدون فقدان البيانات
+              </button>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="flex-1 py-3 px-4 rounded-xl bg-white/10 hover:bg-white/15 text-gray-200 font-bold text-sm transition-colors cursor-pointer"
+              >
+                إعادة تحميل الصفحة
+              </button>
+            </div>
+          </div>
         </div>
       );
     }

@@ -589,6 +589,8 @@ async function callTawkedVerifyApi(
 // Quota Limit Detection & In-Memory Fallbacks (Ensures zero-downtime when Firestore daily free quota is exceeded)
 function isFirestoreQuotaError(err: any): boolean {
   if (!err) return false;
+  const code = String(err.code || '').toLowerCase();
+  if (code === 'resource-exhausted') return true;
   const msg = err.message || (typeof err === 'string' ? err : JSON.stringify(err));
   return (
     msg.includes('Quota limit exceeded') ||
@@ -871,10 +873,18 @@ export default async function portalHandler(req: Request, res: Response) {
         });
       } catch (err: any) {
         console.error('[Customer Password Login Error]:', err?.message || err);
+        if (isFirestoreQuotaError(err)) {
+          return res.status(503).json({
+            ok: false,
+            code: 'DATABASE_QUOTA_EXCEEDED',
+            error: 'Service Temporarily Busy',
+            message: 'النظام يشهد ضغطاً مؤقتاً على قاعدة البيانات حالياً. يرجى المحاولة بعد قليل.'
+          });
+        }
         return res.status(500).json({
           ok: false,
           error: 'Server Error',
-          message: 'حدث خطأ أثناء تسجيل الدخول. يرجى المحاولة مجدداً.'
+          message: 'حدث خطأ تقني في الخادم أثناء تسجيل الدخول. يرجى المحاولة مجدداً.'
         });
       }
     }
@@ -972,17 +982,27 @@ export default async function portalHandler(req: Request, res: Response) {
 
         // Layer 3: Check account state BEFORE sending any SMS (0 wasted SMS!)
         let existingCustomer: Record<string, any> | null = null;
-        const directSnap = await getDoc(doc(db, 'customers', digits));
-        if (directSnap.exists()) {
-          existingCustomer = directSnap.data() as Record<string, any>;
-        } else {
-          const qSnap = await getDocs(query(collection(db, 'customers'), where('phone', '==', digits), limit(1)));
-          if (!qSnap.empty) {
-            existingCustomer = qSnap.docs[0].data() as Record<string, any>;
+        let quotaLookupSkipped = false;
+        try {
+          const directSnap = await getDoc(doc(db, 'customers', digits));
+          if (directSnap.exists()) {
+            existingCustomer = directSnap.data() as Record<string, any>;
+          } else {
+            const qSnap = await getDocs(query(collection(db, 'customers'), where('phone', '==', digits), limit(1)));
+            if (!qSnap.empty) {
+              existingCustomer = qSnap.docs[0].data() as Record<string, any>;
+            }
+          }
+        } catch (lookupErr: any) {
+          if (isFirestoreQuotaError(lookupErr)) {
+            quotaLookupSkipped = true;
+            console.warn('[Customer OTP Start Lookup Quota Fallback]:', lookupErr?.message || lookupErr);
+          } else {
+            throw lookupErr;
           }
         }
 
-        if (mode === 'register' && existingCustomer && (existingCustomer.passwordHash || existingCustomer.password)) {
+        if (!quotaLookupSkipped && mode === 'register' && existingCustomer && (existingCustomer.passwordHash || existingCustomer.password)) {
           return res.status(409).json({
             ok: false,
             code: 'ALREADY_REGISTERED',
@@ -991,7 +1011,7 @@ export default async function portalHandler(req: Request, res: Response) {
           });
         }
 
-        if (mode === 'reset' && !existingCustomer) {
+        if (!quotaLookupSkipped && mode === 'reset' && !existingCustomer) {
           return res.status(404).json({
             ok: false,
             code: 'ACCOUNT_NOT_FOUND',
@@ -1234,123 +1254,221 @@ export default async function portalHandler(req: Request, res: Response) {
         });
       }
 
+      // Step A: Verify OTP directly with Tawked Verify API (isolated error handling)
+      let checkRes: { ok: boolean; status: number; data: any };
       try {
-        const checkRes = await callTawkedVerifyApi('/v1/verify/check', {
+        checkRes = await callTawkedVerifyApi('/v1/verify/check', {
           id: challenge.vid,
           code: cleanCode
         });
+      } catch (upstreamErr: any) {
+        console.error('[Customer OTP Check Upstream Error]:', upstreamErr?.message || upstreamErr);
+        return res.status(502).json({
+          ok: false,
+          code: 'UPSTREAM_ERROR',
+          error: 'Upstream Verification Timeout',
+          message: 'تعذر الاتصال بمزود التحقق مؤقتاً. يرجى المحاولة مجدداً بعد لحظات.'
+        });
+      }
 
-        const payloadData = checkRes.data?.data || checkRes.data || {};
-        const isVerified =
-          checkRes.ok &&
-          (payloadData.verified === true ||
-            payloadData.valid === true ||
-            payloadData.status === 'verified' ||
-            payloadData.status === 'approved');
+      const payloadData = checkRes.data?.data || checkRes.data || {};
+      const statusStr = String(payloadData.status || checkRes.data?.status || '').toLowerCase();
+      const errorStr = String(payloadData.error || payloadData.code || checkRes.data?.error || checkRes.data?.message || '').toLowerCase();
+      const isVerified =
+        checkRes.ok &&
+        (payloadData.verified === true ||
+          payloadData.valid === true ||
+          statusStr === 'verified' ||
+          statusStr === 'approved');
 
-        if (!isVerified) {
-          const prev = customerOtpVerifyAttempts.get(challenge.vid);
-          customerOtpVerifyAttempts.set(challenge.vid, {
-            count: (prev && prev.resetAt > now ? prev.count : 0) + 1,
-            resetAt: now + OTP_CHALLENGE_TTL_MS
-          });
-          return res.status(401).json({
+      if (!isVerified) {
+        console.warn('[Tawked Verify Check Rejected]:', {
+          httpStatus: checkRes.status,
+          status: statusStr,
+          error: errorStr,
+          attemptsRemaining: payloadData.attempts_remaining
+        });
+
+        if (checkRes.status >= 500) {
+          return res.status(502).json({
             ok: false,
-            error: 'Invalid OTP',
-            message: 'رمز التحقق غير صحيح أو منتهي الصلاحية. يرجى التأكد والمحاولة مجدداً.'
+            code: 'UPSTREAM_ERROR',
+            error: 'Verification Service Error',
+            message: 'حدث خلل مؤقت لدى مزود رسائل التحقق. يرجى المحاولة بعد قليل.'
           });
         }
 
-        customerOtpVerifyAttempts.delete(challenge.vid);
-
-        // OTP verified by Tawked! Load or create customer account in Firestore via authenticated worker
-        const db = await getDb();
-        const digits = challenge.phone;
-        let customerDocId = digits;
-        let existingData: Record<string, any> | null = null;
-
-        const directRef = doc(db, 'customers', digits);
-        const directSnap = await getDoc(directRef);
-        if (directSnap.exists()) {
-          existingData = directSnap.data() as Record<string, any>;
-          customerDocId = directSnap.id;
-        } else {
-          const qPhone = query(collection(db, 'customers'), where('phone', '==', digits), limit(1));
-          const qSnap = await getDocs(qPhone);
-          if (!qSnap.empty) {
-            existingData = qSnap.docs[0].data() as Record<string, any>;
-            customerDocId = qSnap.docs[0].id;
-          }
+        if (statusStr === 'expired' || errorStr.includes('expir') || checkRes.status === 410) {
+          return res.status(410).json({
+            ok: false,
+            code: 'OTP_EXPIRED',
+            error: 'OTP Expired',
+            message: 'انتهت صلاحية رمز التحقق. يرجى الضغط على "إعادة الإرسال" للحصول على رمز جديد.'
+          });
         }
 
-        // Keep ONLY cars explicitly added by the customer (never auto-import legacy maintenance cars)
-        const existingCars: any[] = Array.isArray(existingData?.cars)
-          ? existingData!.cars.filter((c: any) => c && !String(c.id || '').startsWith('car_booking_'))
-          : [];
-        const totalVisits = existingData ? Number(existingData.totalVisits || 0) : 0;
+        if (
+          statusStr === 'attempts_exhausted' ||
+          statusStr === 'max_attempts' ||
+          errorStr.includes('attempt') ||
+          checkRes.status === 429
+        ) {
+          return res.status(429).json({
+            ok: false,
+            code: 'ATTEMPTS_EXHAUSTED',
+            error: 'Too Many Attempts',
+            message: 'تم استنفاد عدد المحاولات المسموحة لهذا الرمز. يرجى طلب رمز تحقق جديد.'
+          });
+        }
 
-        const nowIso = new Date().toISOString();
-        let finalProfile: Record<string, any>;
+        if (
+          statusStr === 'already_verified' ||
+          statusStr === 'used' ||
+          errorStr.includes('already') ||
+          checkRes.status === 409
+        ) {
+          return res.status(409).json({
+            ok: false,
+            code: 'OTP_ALREADY_USED',
+            error: 'OTP Already Used',
+            message: 'تم استخدام هذا الرمز مسبقاً. إذا كان حسابك موثّقاً، سجّل الدخول بكلمة المرور أو اطلب رمزاً جديداً.'
+          });
+        }
 
-        if (existingData) {
-          const updatedFields: Record<string, any> = {
-            name: (challenge.mode === 'register' && challenge.name) ? challenge.name : (existingData.name || challenge.name || 'عميل كريم'),
-            phone: digits,
-            customerPhone: digits,
-            address: challenge.city || existingData.address || '',
-            city: challenge.city || existingData.city || '',
-            cars: existingCars,
-            totalVisits,
-            authProvider: 'tawked_otp_password',
-            phoneVerified: true,
-            lastLoginAt: nowIso,
-            updatedAt: serverTimestamp()
-          };
-          if (challenge.pwdHash) {
-            updatedFields.passwordHash = challenge.pwdHash;
+        const prev = customerOtpVerifyAttempts.get(challenge.vid);
+        customerOtpVerifyAttempts.set(challenge.vid, {
+          count: (prev && prev.resetAt > now ? prev.count : 0) + 1,
+          resetAt: now + OTP_CHALLENGE_TTL_MS
+        });
+        const remaining = typeof payloadData.attempts_remaining === 'number' ? payloadData.attempts_remaining : null;
+        return res.status(401).json({
+          ok: false,
+          code: 'INVALID_OTP',
+          error: 'Invalid OTP',
+          message:
+            remaining !== null && remaining > 0
+              ? `رمز التحقق غير صحيح. تبقّت لك ${remaining} محاولات قبل انتهاء الرمز.`
+              : 'رمز التحقق غير صحيح. يرجى التأكد من الأرقام المرسلة والمحاولة مجدداً.'
+        });
+      }
+
+      customerOtpVerifyAttempts.delete(challenge.vid);
+
+      // Step B: OTP verified by Tawked! Load or create customer account in Firestore (with read-quota resilience)
+      const digits = challenge.phone;
+      const nowIso = new Date().toISOString();
+      let customerDocId = digits;
+      let existingData: Record<string, any> | null = null;
+      let finalProfile: Record<string, any> = {
+        id: digits,
+        name: challenge.name || 'عميل كريم',
+        phone: digits,
+        customerPhone: digits,
+        email: '',
+        address: challenge.city || '',
+        city: challenge.city || '',
+        status: 'regular',
+        cars: [],
+        removedCars: [],
+        totalSpent: 0,
+        totalVisits: 0,
+        authProvider: 'tawked_otp_password',
+        phoneVerified: true,
+        passwordHash: challenge.pwdHash || '',
+        createdAt: nowIso,
+        lastLoginAt: nowIso,
+        updatedAt: nowIso
+      };
+
+      try {
+        const db = await getDb();
+
+        try {
+          const directRef = doc(db, 'customers', digits);
+          const directSnap = await getDoc(directRef);
+          if (directSnap.exists()) {
+            existingData = directSnap.data() as Record<string, any>;
+            customerDocId = directSnap.id;
+          } else {
+            const qPhone = query(collection(db, 'customers'), where('phone', '==', digits), limit(1));
+            const qSnap = await getDocs(qPhone);
+            if (!qSnap.empty) {
+              existingData = qSnap.docs[0].data() as Record<string, any>;
+              customerDocId = qSnap.docs[0].id;
+            }
           }
-          await updateDoc(doc(db, 'customers', customerDocId), updatedFields);
-          finalProfile = { ...existingData, ...updatedFields, updatedAt: nowIso };
-        } else {
-          finalProfile = {
-            id: digits,
-            name: challenge.name,
-            phone: digits,
-            customerPhone: digits,
-            email: '',
-            address: challenge.city || '',
-            city: challenge.city || '',
-            status: 'regular',
-            cars: [],
-            removedCars: [],
-            totalSpent: 0,
-            totalVisits: 0,
-            authProvider: 'tawked_otp_password',
-            phoneVerified: true,
-            passwordHash: challenge.pwdHash || '',
-            createdAt: nowIso,
-            lastLoginAt: nowIso,
-            updatedAt: nowIso
-          };
-          await setDoc(doc(db, 'customers', digits), finalProfile);
-          customerDocId = digits;
 
-          // Notify admin in background about the newly verified customer account
-          sendTelegramAlert(
-            `👤 <b>تسجيل وتوثيق عميل جديد (DR.FIX)</b>\n` +
-            `━━━━━━━━━━━━━━━━━━\n` +
-            `الاسم: <b>${escapeTelegramHtml(finalProfile.name)}</b>\n` +
-            `الجوال: <code>${digits}</code>\n` +
-            (finalProfile.city ? `الحي/المدينة: ${escapeTelegramHtml(finalProfile.city)}\n` : '') +
-            `━━━━━━━━━━━━━━━━━━`
-          ).catch(() => {});
+          // Keep ONLY cars explicitly added by the customer (never auto-import legacy maintenance cars)
+          const existingCars: any[] = Array.isArray(existingData?.cars)
+            ? existingData!.cars.filter((c: any) => c && !String(c.id || '').startsWith('car_booking_'))
+            : [];
+          const totalVisits = existingData ? Number(existingData.totalVisits || 0) : 0;
+
+          if (existingData) {
+            const updatedFields: Record<string, any> = {
+              name: (challenge.mode === 'register' && challenge.name) ? challenge.name : (existingData.name || challenge.name || 'عميل كريم'),
+              phone: digits,
+              customerPhone: digits,
+              address: challenge.city || existingData.address || '',
+              city: challenge.city || existingData.city || '',
+              cars: existingCars,
+              totalVisits,
+              authProvider: 'tawked_otp_password',
+              phoneVerified: true,
+              lastLoginAt: nowIso,
+              updatedAt: serverTimestamp()
+            };
+            if (challenge.pwdHash) {
+              updatedFields.passwordHash = challenge.pwdHash;
+            }
+            await updateDoc(doc(db, 'customers', customerDocId), updatedFields);
+            finalProfile = { ...existingData, ...updatedFields, updatedAt: nowIso };
+          } else {
+            await setDoc(doc(db, 'customers', digits), finalProfile);
+            customerDocId = digits;
+
+            // Notify admin in background about the newly verified customer account
+            sendTelegramAlert(
+              `👤 <b>تسجيل وتوثيق عميل جديد (DR.FIX)</b>\n` +
+              `━━━━━━━━━━━━━━━━━━\n` +
+              `الاسم: <b>${escapeTelegramHtml(finalProfile.name)}</b>\n` +
+              `الجوال: <code>${digits}</code>\n` +
+              (finalProfile.city ? `الحي/المدينة: ${escapeTelegramHtml(finalProfile.city)}\n` : '') +
+              `━━━━━━━━━━━━━━━━━━`
+            ).catch(() => {});
+          }
+        } catch (dbErr: any) {
+          if (isFirestoreQuotaError(dbErr)) {
+            // Read quota reached: attempt a 0-read merge write so the verified account & password are still persisted
+            console.warn('[Customer OTP Check Read-Quota Fallback]:', dbErr?.message || dbErr);
+            const mergePayload: Record<string, any> = {
+              id: digits,
+              name: challenge.name || 'عميل كريم',
+              phone: digits,
+              customerPhone: digits,
+              address: challenge.city || '',
+              city: challenge.city || '',
+              authProvider: 'tawked_otp_password',
+              phoneVerified: true,
+              lastLoginAt: nowIso,
+              updatedAt: nowIso
+            };
+            if (challenge.pwdHash) {
+              mergePayload.passwordHash = challenge.pwdHash;
+            }
+            await setDoc(doc(db, 'customers', digits), mergePayload, { merge: true }).catch((writeErr: any) => {
+              console.warn('[Customer OTP Check Merge Write Warning]:', writeErr?.message || writeErr);
+            });
+          } else {
+            throw dbErr;
+          }
         }
 
         const sessionToken = signCustomerToken({
           typ: 'cust_sess',
           cid: customerDocId,
           phone: digits,
-          name: finalProfile.name,
+          name: String(finalProfile.name || 'عميل كريم'),
           exp: Date.now() + CUSTOMER_SESSION_TTL_MS
         });
         setCustomerSessionCookie(req, res, sessionToken);
@@ -1362,11 +1480,12 @@ export default async function portalHandler(req: Request, res: Response) {
           customer: sanitizeCustomerForClient(customerDocId, finalProfile)
         });
       } catch (err: any) {
-        console.error('[Customer OTP Check Error]:', err?.message || err);
+        console.error('[Customer OTP Check DB Error]:', err?.message || err);
         return res.status(500).json({
           ok: false,
-          error: 'Server Error',
-          message: 'حدث خطأ أثناء التحقق من الرمز. يرجى المحاولة مرة أخرى.'
+          code: 'DATABASE_ERROR',
+          error: 'Database Error',
+          message: 'تم تأكيد الرمز بنجاح، لكن حدث خطأ مؤقت في الخادم أثناء حفظ بيانات الحساب. يرجى المحاولة بعد قليل.'
         });
       }
     }
@@ -1404,7 +1523,20 @@ export default async function portalHandler(req: Request, res: Response) {
         });
       } catch (err: any) {
         console.error('[Customer Auth Me Error]:', err?.message || err);
-        return res.status(500).json({ ok: false, error: 'Server Error', message: 'تعذر تحميل بيانات الحساب.' });
+        if (isFirestoreQuotaError(err)) {
+          return res.status(200).json({
+            ok: true,
+            authenticated: true,
+            customer: sanitizeCustomerForClient(sess.cid, {
+              name: sess.name,
+              phone: sess.phone,
+              cars: [],
+              phoneVerified: true,
+              passwordHash: 'set'
+            })
+          });
+        }
+        return res.status(500).json({ ok: false, error: 'Server Error', message: 'تعذر تحميل بيانات الحساب مؤقتاً.' });
       }
     }
 

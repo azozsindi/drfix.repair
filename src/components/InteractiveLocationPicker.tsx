@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { 
   MapPin, 
   Navigation, 
@@ -74,9 +75,13 @@ interface InteractiveLocationPickerProps {
   locationName: string;
   locating: boolean;
   locationError: string | null;
+  validationError?: string | null;
   onGetLocation: () => void;
-  onSetCoords: (coords: LocationCoordinates | null) => void;
-  onSetLocationName: (name: string) => void;
+  onSetCoords?: (coords: LocationCoordinates | null) => void;
+  onSetLocationName?: (name: string) => void;
+  onLocationNameChange?: (name: string) => void;
+  onClearLocation?: () => void;
+  onSelectDistrict?: (district: JeddahDistrict) => void;
   lang?: 'ar' | 'en';
 }
 
@@ -85,15 +90,29 @@ export const InteractiveLocationPicker: React.FC<InteractiveLocationPickerProps>
   locationName,
   locating,
   locationError,
+  validationError,
   onGetLocation,
   onSetCoords,
   onSetLocationName,
+  onLocationNameChange,
+  onClearLocation,
+  onSelectDistrict,
   lang = 'ar'
 }) => {
   const isAr = lang === 'ar';
   const [isMapModalOpen, setIsMapModalOpen] = useState(false);
   const [isRangeModalOpen, setIsRangeModalOpen] = useState(false);
   const [showAllDistricts, setShowAllDistricts] = useState(false);
+
+  const emitLocationName = (name: string) => {
+    if (onSetLocationName) onSetLocationName(name);
+    else if (onLocationNameChange) onLocationNameChange(name);
+  };
+
+  const emitCoords = (nextCoords: LocationCoordinates | null) => {
+    if (onSetCoords) onSetCoords(nextCoords);
+    else if (!nextCoords && onClearLocation) onClearLocation();
+  };
 
   // Map pin state inside modal
   const [tempCoords, setTempCoords] = useState<LocationCoordinates>(() => {
@@ -110,11 +129,27 @@ export const InteractiveLocationPicker: React.FC<InteractiveLocationPickerProps>
     }
   }, [isMapModalOpen, coords, locationName]);
 
+  // Close Map Modal on Escape key
+  useEffect(() => {
+    if (!isMapModalOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setIsMapModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isMapModalOpen]);
+
   // Handle selecting a district chip
   const handleSelectDistrict = (district: JeddahDistrict) => {
-    onSetCoords({ latitude: district.lat, longitude: district.lng });
-    const fullLoc = `جدة - ${district.nameAr}`;
-    onSetLocationName(fullLoc);
+    if (onSelectDistrict) {
+      onSelectDistrict(district);
+    } else {
+      emitCoords({ latitude: district.lat, longitude: district.lng });
+      emitLocationName(`جدة - ${district.nameAr}`);
+    }
   };
 
   // Determine current zone info
@@ -272,7 +307,7 @@ export const InteractiveLocationPicker: React.FC<InteractiveLocationPickerProps>
                 <div className="font-bold text-amber-300">{locationError}</div>
                 <div className="text-[11px] text-gray-300 leading-relaxed">
                   {isAr 
-                    ? 'لا تشيل هم! يمكنك إدخال اسم الحي والشارع بالأسفل أو النقر على زر الخريطة التفاعلية لتحديد الموقع بدقة.' 
+                    ? 'لا تقلق؛ يمكنك إدخال اسم الحي والشارع أدناه أو النقر على زر الخريطة التفاعلية لتحديد الموقع بدقة.' 
                     : 'No problem! You can enter your district/street below or use the map picker.'}
                 </div>
               </div>
@@ -283,27 +318,42 @@ export const InteractiveLocationPicker: React.FC<InteractiveLocationPickerProps>
         {/* Detailed Address / Street / Landmark Input */}
         <div className="mt-3.5 pt-3 border-t border-white/5 space-y-1.5">
           <label className="text-[11px] font-bold text-gray-400 block text-right">
-            {isAr ? 'العنوان التفصيلي / الشارع / معلم قريب للسيارة:' : 'Street Address / Nearby Landmark:'}
+            {isAr ? 'العنوان التفصيلي / الشارع / معلم قريب للسيارة *:' : 'Street Address / Nearby Landmark *:'}
           </label>
           <div className="relative">
             <input
               type="text"
               value={locationName}
-              onChange={(e) => onSetLocationName(e.target.value)}
+              onChange={(e) => emitLocationName(e.target.value)}
               placeholder={isAr ? 'مثال: جدة، حي الروضة - شارع الكيال، بجوار مدرسة البيان' : 'e.g. Jeddah, Al Rawdah - Kayyal St.'}
-              className="w-full bg-black/50 border border-white/10 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:border-brand-red focus:outline-none transition-all placeholder:text-gray-500 text-right pr-9"
+              aria-invalid={Boolean(validationError)}
+              className={`w-full bg-black/50 border rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:border-brand-red focus:outline-none transition-all placeholder:text-gray-500 text-right pr-9 ${
+                validationError ? 'border-red-500 ring-1 ring-red-500/40' : 'border-white/10'
+              }`}
             />
             <Building className="w-4 h-4 text-gray-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           </div>
+          {validationError && (
+            <p className="text-xs text-red-400 font-bold text-right mt-1">{validationError}</p>
+          )}
         </div>
       </div>
 
       {/* ========================================================================= */}
-      {/* INTERACTIVE MAP PICKER MODAL (Jeddah Interactive Map) */}
+      {/* INTERACTIVE MAP PICKER MODAL (Jeddah Interactive Map - Rendered via Portal) */}
       {/* ========================================================================= */}
-      {isMapModalOpen && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md animate-fadeIn">
-          <div className="bg-neutral-900 border border-brand-red/30 rounded-3xl w-full max-w-2xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden">
+      {isMapModalOpen && typeof document !== 'undefined' && createPortal(
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={isAr ? 'حدد موقعك على الخريطة' : 'Pick Location on Map'}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsMapModalOpen(false);
+          }}
+          dir={isAr ? 'rtl' : 'ltr'}
+          className="fixed inset-0 z-[9999] flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md animate-fadeIn overflow-y-auto overscroll-contain"
+        >
+          <div className="bg-neutral-900 border border-brand-red/30 rounded-3xl w-full max-w-2xl max-h-[90dvh] flex flex-col shadow-2xl overflow-hidden my-auto">
             {/* Modal Header */}
             <div className="p-4 sm:p-5 border-b border-white/10 flex items-center justify-between bg-black/40">
               <div className="flex items-center gap-2.5 text-right">
@@ -491,8 +541,8 @@ export const InteractiveLocationPicker: React.FC<InteractiveLocationPickerProps>
                   <button
                     type="button"
                     onClick={() => {
-                      onSetCoords(tempCoords);
-                      onSetLocationName(tempAddress);
+                      emitCoords(tempCoords);
+                      emitLocationName(tempAddress);
                       setIsMapModalOpen(false);
                     }}
                     className="flex-1 sm:flex-none px-5 py-2.5 rounded-xl bg-brand-red hover:bg-red-700 text-white text-xs font-bold transition-all shadow-lg shadow-brand-red/30 flex items-center justify-center gap-1.5 cursor-pointer"
@@ -504,7 +554,8 @@ export const InteractiveLocationPicker: React.FC<InteractiveLocationPickerProps>
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* ========================================================================= */}

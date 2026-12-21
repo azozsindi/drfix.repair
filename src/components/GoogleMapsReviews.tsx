@@ -279,9 +279,9 @@ export const GoogleMapsReviews: React.FC<GoogleMapsReviewsProps> = ({
   }, []);
 
   const configuredPlaceRef =
-    (settings.googlePlaceId || '').trim() ||
-    (/(?:ChIJ|place_?id[:=])/i.test(settings.location || '')
-      ? (settings.location || '').trim()
+    (settings?.googlePlaceId || '').trim() ||
+    (/(?:ChIJ|place_?id[:=])/i.test(settings?.location || '')
+      ? (settings?.location || '').trim()
       : '') ||
     'ChIJs96CGJpO_icRgnDESTdR6g8';
 
@@ -442,6 +442,11 @@ export const GoogleMapsReviews: React.FC<GoogleMapsReviewsProps> = ({
     'https://g.page/r/CYJwxEk3UeoPEAI/review';
 
   const totalCount = placeData?.userRatingCount || reviews.length;
+
+  // Hide the section cleanly until Google Business Profile / Maps API is configured and returning real data
+  if (loading || errorMsg || !placeData) {
+    return null;
+  }
 
   return (
     <section
