@@ -123,7 +123,6 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({
   const [customerToDelete, setCustomerToDelete] = useState<CustomerProfile | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
   const [notificationMsg, setNotificationMsg] = useState<string | null>(null);
-  const [approvingCustomerId, setApprovingCustomerId] = useState<string | null>(null);
 
   // Lock background scroll when any modal in CustomerManager is open
   useScrollLock(!!selectedCustomerForDetail || isAddModalOpen || isDeleteBatchModalOpen || !!customerToDelete);
@@ -143,97 +142,85 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({
     setTimeout(() => setNotificationMsg(null), 3500);
   };
 
-  // 1. Listen to real-time customers collection from Firestore
+  // 1. Load customers cleanly from sanitized backend API (/api/portal/staff/customers)
   useEffect(() => {
-    const q = query(collection(db, 'customers'));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const rawList: CustomerProfile[] = [];
-      snapshot.forEach((docSnap) => {
-        const data = docSnap.data();
-        const parsedVehicles: CustomerVehicle[] = [];
-        if (Array.isArray(data.vehicles)) {
-          data.vehicles.forEach((v: any) => {
-            if (v && (v.model || v.year || v.plateNumber)) {
-              parsedVehicles.push({
-                model: v.model || '',
-                year: v.year || '',
-                plateNumber: v.plateNumber || '',
-                notes: v.notes || ''
-              });
-            }
-          });
-        }
-        if (Array.isArray(data.cars)) {
-          data.cars.forEach((c: any) => {
-            if (c) {
-              const fullModel = [c.make, c.model].filter(Boolean).join(' ').trim() || c.model || '';
-              const exists = parsedVehicles.some(v => 
-                (v.model.toLowerCase() === fullModel.toLowerCase() && v.plateNumber === (c.plateNumber || '')) ||
-                (c.plateNumber && v.plateNumber === c.plateNumber)
-              );
-              if (!exists && (fullModel || c.plateNumber)) {
+    try { localStorage.removeItem('drfix_cached_customers_manager'); } catch {}
+
+    let cancelled = false;
+    const fetchCustomers = async () => {
+      try {
+        const res = await fetch('/api/portal/staff/customers');
+        const json = await res.json().catch(() => ({}));
+        if (cancelled) return;
+        const docs = Array.isArray(json?.customers) ? json.customers : [];
+        const rawList: CustomerProfile[] = docs.map((data: any) => {
+          const parsedVehicles: CustomerVehicle[] = [];
+          if (Array.isArray(data.vehicles)) {
+            data.vehicles.forEach((v: any) => {
+              if (v && (v.model || v.year || v.plateNumber)) {
                 parsedVehicles.push({
-                  model: fullModel,
-                  year: c.year || '',
-                  plateNumber: c.plateNumber || '',
-                  notes: c.notes || ''
+                  model: v.model || '',
+                  year: v.year || '',
+                  plateNumber: v.plateNumber || '',
+                  notes: v.notes || ''
                 });
               }
-            }
-          });
-        }
+            });
+          }
+          if (Array.isArray(data.cars)) {
+            data.cars.forEach((c: any) => {
+              if (c && !String(c.id || '').startsWith('car_booking_')) {
+                const fullModel = [c.make, c.model].filter(Boolean).join(' ').trim() || c.model || '';
+                const exists = parsedVehicles.some(v =>
+                  (v.model.toLowerCase() === fullModel.toLowerCase() && v.plateNumber === (c.plateNumber || '')) ||
+                  (c.plateNumber && v.plateNumber === c.plateNumber)
+                );
+                if (!exists && (fullModel || c.plateNumber)) {
+                  parsedVehicles.push({
+                    model: fullModel,
+                    year: c.year || '',
+                    plateNumber: c.plateNumber || '',
+                    notes: c.notes || ''
+                  });
+                }
+              }
+            });
+          }
 
-        rawList.push({
-          id: docSnap.id,
-          name: data.name || 'عميل كريم',
-          phone: data.phone || '',
-          email: data.email || '',
-          googleUid: data.googleUid || '',
-          city: data.city || 'جدة',
-          address: data.address || '',
-          vehicles: parsedVehicles,
-          totalVisits: Number(data.totalVisits || 0),
-          totalSpent: Number(data.totalSpent || 0),
-          lastVisitDate: data.lastVisitDate || null,
-          firstVisitDate: data.firstVisitDate || null,
-          status: data.status || 'regular',
-          notes: data.notes || '',
-          linkVerificationCode: data.linkVerificationCode || '',
-          linkVerificationExpiresAt: data.linkVerificationExpiresAt || null,
-          linkVerificationStatus: data.linkVerificationStatus || 'none',
-          pendingLinkGoogleUid: data.pendingLinkGoogleUid || '',
-          pendingLinkEmail: data.pendingLinkEmail || '',
-          pendingLinkName: data.pendingLinkName || '',
-          pendingLinkPhoto: data.pendingLinkPhoto || '',
-          createdAt: data.createdAt,
-          updatedAt: data.updatedAt
+          return {
+            id: data.id || data.phone || '',
+            name: data.name || 'عميل كريم',
+            phone: data.phone || '',
+            email: data.email || '',
+            city: data.city || 'جدة',
+            address: data.address || '',
+            vehicles: parsedVehicles,
+            totalVisits: Number(data.totalVisits || 0),
+            totalSpent: Number(data.totalSpent || 0),
+            lastVisitDate: data.lastVisitDate || null,
+            firstVisitDate: data.firstVisitDate || null,
+            status: data.status || 'regular',
+            notes: data.notes || '',
+            createdAt: data.createdAt,
+            updatedAt: data.updatedAt
+          };
         });
-      });
 
-      // Deduplicate into unified customer cards in UI comparing BOTH Phone and Customer Name
-      const unifiedList = deduplicateCustomerProfiles(rawList);
-      setCustomers(unifiedList);
-      try { localStorage.setItem('drfix_cached_customers_manager', JSON.stringify(unifiedList)); } catch {}
-      setLoading(false);
-    }, (err) => {
-      const errStr = err instanceof Error ? err.message : String(err);
-      if (errStr.includes('Quota') || errStr.includes('RESOURCE_EXHAUSTED') || errStr.includes('quota metric')) {
-        console.warn('[Firestore Quota] Customers listener paused; using local memory/cache.');
-        try { unsubscribe(); } catch {}
-      } else {
-        console.error('Firestore customers listener error:', err);
+        const unifiedList = deduplicateCustomerProfiles(rawList);
+        setCustomers(unifiedList);
+      } catch (err) {
+        console.warn('Customers API fetch warning:', err);
+      } finally {
+        if (!cancelled) setLoading(false);
       }
-      setLoading(false);
-    });
+    };
 
-    return () => unsubscribe();
-  }, []);
-
-  // Background Firestore deduplication to automatically merge existing duplicates
-  useEffect(() => {
-    purgeDuplicateCustomersInFirestore(db).catch(err => {
-      console.warn('Background customer auto-deduplication error:', err);
-    });
+    fetchCustomers();
+    const interval = setInterval(fetchCustomers, 30000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
   }, []);
 
   const [isDeduplicating, setIsDeduplicating] = useState(false);
@@ -357,77 +344,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({
     }
   };
 
-  // Pending Google Account Link Requests for Admin approval
-  const pendingLinkCustomers = useMemo(() => {
-    return customers.filter(c => c.linkVerificationStatus === 'pending');
-  }, [customers]);
 
-  const handleApproveLink = async (customer: CustomerProfile) => {
-    if (!isSuperAdmin) {
-      showToast('⚠️ عذراً، اعتماد ربط الحسابات محصور بالسوبر أدمن فقط (Super Admin)');
-      return;
-    }
-    if (!customer.pendingLinkGoogleUid) {
-      showToast('لا توجد بيانات حساب Google معلقة لهذا الطلب');
-      return;
-    }
-    if (customer.linkVerificationExpiresAt && Date.now() > customer.linkVerificationExpiresAt) {
-      showToast('⚠️ انتهت صلاحية هذا الطلب (أكثر من 15 دقيقة)، يجب على العميل طلب الربط مجدداً');
-      return;
-    }
-
-    setApprovingCustomerId(customer.id);
-    try {
-      const response = await fetch('/api/customer-link/approve', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          customerId: customer.id,
-          adminEmail: currentStaffUser?.email || 'admin@drfix.sa',
-          adminName: currentStaffUser?.fullName || currentStaffUser?.name || 'Super Admin',
-          isSuperAdmin: true
-        })
-      });
-
-      const resData = await response.json();
-      if (!response.ok || !resData.success) {
-        showToast(resData.message || 'حدث خطأ أثناء اعتماد طلب الربط');
-        return;
-      }
-
-      showToast(`تم توثيق واعتماد ربط حساب Google للعميل (${customer.name}) بنجاح! سيتم تحديث شاشته فوراً ✨`);
-    } catch (err) {
-      console.error('Approve link error:', err);
-      showToast('حدث خطأ أثناء الاتصال بالخادم لاعتماد الربط');
-    } finally {
-      setApprovingCustomerId(null);
-    }
-  };
-
-  const handleRejectLink = async (customer: CustomerProfile) => {
-    try {
-      const response = await fetch('/api/customer-link/reject', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          customerId: customer.id,
-          adminEmail: currentStaffUser?.email || 'admin@drfix.sa',
-          isSuperAdmin: isSuperAdmin
-        })
-      });
-
-      const resData = await response.json();
-      if (!response.ok || !resData.success) {
-        showToast(resData.message || 'حدث خطأ أثناء رفض طلب الربط');
-        return;
-      }
-
-      showToast(`تم رفض وإلغاء طلب ربط الحساب للعميل (${customer.name})`);
-    } catch (err) {
-      console.error('Reject link error:', err);
-      showToast('حدث خطأ أثناء رفض طلب الربط');
-    }
-  };
 
   // Filter and Sort Customers
   const filteredCustomers = useMemo(() => {
@@ -994,114 +911,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({
         )}
       </div>
 
-      {/* Pending Google Account Link Requests Banner */}
-      {pendingLinkCustomers.length > 0 && (
-        <div className="glass-card p-5 border-amber-500/40 bg-gradient-to-r from-amber-500/[0.08] via-amber-500/[0.03] to-transparent relative overflow-hidden rounded-2xl shadow-xl shadow-amber-950/20 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-amber-500/20 pb-3">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-400 flex items-center justify-center font-black shrink-0">
-                <ShieldCheck className="w-5 h-5 animate-pulse" />
-              </div>
-              <div>
-                <h3 className="text-base font-bold text-white flex items-center gap-2">
-                  <span>طلبات ربط وتوثيق حسابات Google المعلقة</span>
-                  <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-xs font-mono font-bold border border-amber-500/30">
-                    {pendingLinkCustomers.length}
-                  </span>
-                </h3>
-                <p className="text-xs text-amber-200/70">
-                  سجل العميل دخوله عبر Google وأدخل رقم هاتف مسجل مسبقاً في المركز. يمكنك مطابقة كود OTP أو اعتماد الربط فوراً بدون تكرار الحساب.
-                </p>
-              </div>
-            </div>
-          </div>
 
-            {pendingLinkCustomers.map((cust) => {
-              const isExpired = Boolean(cust.linkVerificationExpiresAt && Date.now() > cust.linkVerificationExpiresAt);
-              const isBlocked = Boolean(cust.blockedUntil && Date.now() < cust.blockedUntil);
-
-              return (
-                <div 
-                  key={cust.id}
-                  className={cn(
-                    "p-4 rounded-xl bg-black/60 border flex flex-col justify-between gap-3 transition-all",
-                    isExpired ? "border-red-500/30 opacity-80" : "border-amber-500/30"
-                  )}
-                >
-                  <div className="space-y-2 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-white text-sm">{cust.name}</span>
-                      <span className="font-mono text-amber-400 font-bold dir-ltr bg-amber-500/10 px-2 py-0.5 rounded-md border border-amber-500/20">
-                        {cust.phone}
-                      </span>
-                    </div>
-
-                    {cust.pendingLinkEmail && (
-                      <div className="text-gray-300 flex items-center gap-1.5">
-                        <span className="text-gray-500">حساب Google:</span>
-                        <span className="font-mono text-white text-[11px] truncate">{cust.pendingLinkEmail}</span>
-                      </div>
-                    )}
-
-                    <div className="flex items-center gap-2 pt-1 flex-wrap">
-                      <span className="text-gray-400 text-[11px]">حالة الأمان:</span>
-                      {isBlocked ? (
-                        <span className="px-2 py-0.5 rounded-md bg-red-500/20 text-red-300 font-bold text-[11px] border border-red-500/30">
-                          🚫 محظور مؤقتاً (تجاوز 3 محاولات)
-                        </span>
-                      ) : isExpired ? (
-                        <span className="px-2 py-0.5 rounded-md bg-red-500/20 text-red-300 font-bold text-[11px] border border-red-500/30">
-                          ⌛ منتهي الصلاحية (&gt; 15 دقيقة)
-                        </span>
-                      ) : (
-                        <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 font-bold text-[11px] border border-emerald-500/30">
-                          🔒 مشفّر (SHA-256) وبانتظار الاعتماد
-                        </span>
-                      )}
-                      {cust.failedOtpAttempts && cust.failedOtpAttempts > 0 ? (
-                        <span className="text-[10px] text-amber-400 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20">
-                          محاولات خاطئة: {cust.failedOtpAttempts}/3
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 pt-2 border-t border-white/5">
-                    <button
-                      onClick={() => handleApproveLink(cust)}
-                      disabled={approvingCustomerId === cust.id || isExpired || !isSuperAdmin}
-                      className={cn(
-                        "flex-1 py-2 px-3 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-lg",
-                        !isSuperAdmin || isExpired
-                          ? "bg-gray-800 text-gray-400 cursor-not-allowed border border-white/10"
-                          : "bg-emerald-600 hover:bg-emerald-500 shadow-emerald-900/20 active:scale-95 cursor-pointer"
-                      )}
-                      title={!isSuperAdmin ? 'صلاحية الاعتماد للسوبر أدمن فقط' : isExpired ? 'انتهت صلاحية هذا الطلب' : 'اعتماد وتوثيق الربط'}
-                    >
-                      <CheckCircle2 className="w-4 h-4" />
-                      <span>
-                        {approvingCustomerId === cust.id
-                          ? 'جارِ الاعتماد...'
-                          : !isSuperAdmin
-                          ? 'الاعتماد للسوبر أدمن 🔒'
-                          : isExpired
-                          ? 'طلب منتهي الصلاحية ⌛'
-                          : 'اعتماد وتوثيق الربط فوراً ✨'}
-                      </span>
-                    </button>
-
-                    <button
-                      onClick={() => handleRejectLink(cust)}
-                      className="py-2 px-3 bg-white/5 hover:bg-red-500/20 text-gray-400 hover:text-red-300 border border-white/10 rounded-xl text-xs font-bold transition-all cursor-pointer"
-                    >
-                      إلغاء / رفض
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-        </div>
-      )}
 
       {/* Customer List / Cards Grid */}
       {loading ? (
@@ -1196,30 +1006,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({
                     </span>
                   </div>
 
-                  {/* Pending Link Request Alert Banner on Card */}
-                  {customer.linkVerificationStatus === 'pending' && (
-                    <div className="mb-3 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 font-bold">
-                        <Clock className="w-3.5 h-3.5 text-amber-400 animate-spin" />
-                        <span>طلب ربط معلق (كود: {customer.linkVerificationCode || '---'})</span>
-                      </div>
-                      <button
-                        onClick={() => handleApproveLink(customer)}
-                        disabled={approvingCustomerId === customer.id}
-                        className="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-black font-black rounded-lg text-[11px] cursor-pointer"
-                      >
-                        {approvingCustomerId === customer.id ? '...' : 'اعتماد'}
-                      </button>
-                    </div>
-                  )}
 
-                  {/* Verified with Google Account Badge */}
-                  {customer.googleUid && customer.linkVerificationStatus !== 'pending' && (
-                    <div className="mb-3 inline-flex items-center gap-1 text-[10px] text-emerald-400 font-medium px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20">
-                      <ShieldCheck className="w-3 h-3 text-emerald-400" />
-                      <span>موثق بحساب Google</span>
-                    </div>
-                  )}
 
                   {/* Vehicle Tag */}
                   <div className="mb-4">
@@ -1400,7 +1187,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({
               <div className="space-y-1">
                 <div className="text-gray-400 text-xs font-bold">عدد المركبات</div>
                 <div className="text-2xl sm:text-3xl font-black text-brand-red">
-                  {selectedCustomerForDetail.vehicles?.length || 1} <span className="text-xs sm:text-sm font-bold text-gray-300">سيارات</span>
+                  {selectedCustomerForDetail.vehicles?.length || 0} <span className="text-xs sm:text-sm font-bold text-gray-300">سيارات</span>
                 </div>
               </div>
               <div className="space-y-1">
@@ -1422,32 +1209,7 @@ export const CustomerManager: React.FC<CustomerManagerProps> = ({
             {/* ================================================================= */}
             {(() => {
               const history = getCustomerRecords(selectedCustomerForDetail.phone);
-              
-              // Assemble list of vehicles to show
-              let vehiclesToShow: CustomerVehicle[] = [...(selectedCustomerForDetail.vehicles || [])];
-              
-              // Also add any vehicles that exist in records if not in customer.vehicles list
-              history.forEach(rec => {
-                const recModel = [rec.carMake, rec.carModel].filter(Boolean).join(' ').trim() || rec.carModel;
-                const recPlate = rec.plateNumber || '';
-                const alreadyExists = vehiclesToShow.some(v => 
-                  (recModel && v.model.toLowerCase() === recModel.toLowerCase()) || 
-                  (recPlate && v.plateNumber === recPlate)
-                );
-                if (!alreadyExists && (recModel || recPlate)) {
-                  vehiclesToShow.push({
-                    model: recModel || 'سيارة مسجلة',
-                    year: rec.carYear || '',
-                    plateNumber: recPlate,
-                    notes: ''
-                  });
-                }
-              });
-
-              // Fallback if empty
-              if (vehiclesToShow.length === 0) {
-                vehiclesToShow = [{ model: 'سيارة مسجلة', year: '', plateNumber: '' }];
-              }
+              const vehiclesToShow: CustomerVehicle[] = [...(selectedCustomerForDetail.vehicles || [])];
 
               return (
                 <div className="space-y-5">

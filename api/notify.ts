@@ -34,6 +34,156 @@ function formatSaudiPhone(phone: string | undefined | null): string {
 }
 
 // -------------------------------------------------------------
+// ACTIVEPIECES BOOKING WEBHOOK DISPATCHER (SERVER-SIDE ONLY)
+// -------------------------------------------------------------
+const ACTIVEPIECES_TIMEOUT_MS = 3500;
+const ACTIVEPIECES_DEDUPE_TTL_MS = 10 * 60 * 1000;
+const dispatchedActivepiecesBookings = new Map<string, number>();
+
+function isSafeHttpsWebhookUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host === 'localhost' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function pruneDispatchedBookings(nowMs: number) {
+  if (dispatchedActivepiecesBookings.size < 200) return;
+  for (const [key, expiresAt] of dispatchedActivepiecesBookings.entries()) {
+    if (expiresAt <= nowMs) {
+      dispatchedActivepiecesBookings.delete(key);
+    }
+  }
+}
+
+async function dispatchActivepiecesBookingWebhook(booking: any): Promise<{
+  ok: boolean;
+  skipped?: boolean;
+  duplicate?: boolean;
+  reason?: string;
+  status?: number;
+}> {
+  const webhookUrl = (process.env.ACTIVEPIECES_BOOKING_WEBHOOK_URL || '').trim();
+  if (!webhookUrl) {
+    console.warn('[Activepieces Webhook]: ACTIVEPIECES_BOOKING_WEBHOOK_URL is not set; skipping dispatch.');
+    return { ok: false, skipped: true, reason: 'not_configured' };
+  }
+
+  if (!isSafeHttpsWebhookUrl(webhookUrl)) {
+    console.warn('[Activepieces Webhook]: Invalid or unsafe webhook URL configured; skipping dispatch.');
+    return { ok: false, skipped: true, reason: 'invalid_url' };
+  }
+
+  const bookingId = String(booking?.bookingId || '').trim();
+  if (!bookingId) {
+    return { ok: false, skipped: true, reason: 'missing_booking_id' };
+  }
+
+  const nowMs = Date.now();
+  pruneDispatchedBookings(nowMs);
+  const existingExpiry = dispatchedActivepiecesBookings.get(bookingId);
+  if (existingExpiry && existingExpiry > nowMs) {
+    return { ok: true, skipped: true, duplicate: true, reason: 'already_dispatched_in_instance' };
+  }
+  dispatchedActivepiecesBookings.set(bookingId, nowMs + ACTIVEPIECES_DEDUPE_TTL_MS);
+
+  const cleanCustomerPhone = String(booking?.customerPhone || booking?.phone || '').trim();
+  const rawName = String(booking?.customerName || booking?.name || '').trim();
+  const cleanCustomerName = rawName && rawName !== cleanCustomerPhone ? rawName : 'عميل كريم';
+  const cleanCarMake = String(booking?.carMake || '').trim();
+  const cleanCarModel = String(booking?.carModelShort || booking?.carModel || '').trim();
+  const cleanCarYear = String(booking?.carYear || '').trim();
+  const cleanCarFull = String(
+    booking?.carModel || [cleanCarMake, cleanCarModel, cleanCarYear].filter(Boolean).join(' ')
+  ).trim();
+  const cleanServiceType = String(booking?.serviceType || 'صيانة متنقلة').trim();
+  const cleanProblemDescription = String(booking?.notes || '').trim();
+  const cleanLocation =
+    typeof booking?.location === 'string' && booking.location.trim()
+      ? booking.location.trim()
+      : 'جدة';
+  const cleanServiceDate = String(booking?.serviceDate || '').trim();
+  const cleanServiceTimeSlot = String(booking?.serviceTimeSlot || '').trim();
+  const cleanRequestDate =
+    typeof booking?.requestDate === 'string' && booking.requestDate.trim()
+      ? booking.requestDate.trim()
+      : new Date().toISOString();
+  const cleanStatus =
+    typeof booking?.status === 'string' && booking.status.trim()
+      ? booking.status.trim()
+      : 'new';
+
+  // Strict allowlist payload: real booking fields only (no passwords, tokens, emails, UIDs, or exact GPS coords)
+  const payload = {
+    event: 'booking.created',
+    eventId: `booking_created:${bookingId}`,
+    bookingId,
+    customerName: cleanCustomerName,
+    customerPhone: cleanCustomerPhone,
+    carMake: cleanCarMake,
+    carModel: cleanCarModel,
+    carYear: cleanCarYear,
+    carFull: cleanCarFull,
+    serviceType: cleanServiceType,
+    problemDescription: cleanProblemDescription,
+    location: cleanLocation,
+    serviceDate: cleanServiceDate,
+    serviceTimeSlot: cleanServiceTimeSlot,
+    isImmediate: Boolean(booking?.isImmediate),
+    requestDate: cleanRequestDate,
+    status: cleanStatus,
+    source: 'website'
+  };
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), ACTIVEPIECES_TIMEOUT_MS);
+
+  try {
+    const res = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Idempotency-Key': bookingId,
+        'X-DRFIX-Event': 'booking.created'
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal
+    });
+
+    if (!res.ok) {
+      console.warn(`[Activepieces Webhook]: Non-2xx response (${res.status}) for booking ${bookingId}.`);
+      return { ok: false, status: res.status };
+    }
+
+    return { ok: true, status: res.status };
+  } catch (err: any) {
+    console.warn(`[Activepieces Webhook]: Dispatch failed for booking ${bookingId}:`, err?.message || err);
+    return { ok: false, reason: err?.name === 'AbortError' ? 'timeout' : 'network_error' };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+// -------------------------------------------------------------
 // FCM DISPATCH HELPER
 // -------------------------------------------------------------
 async function getGcpAccessToken(): Promise<string | null> {
@@ -290,30 +440,48 @@ async function handleBookingNotification(booking: any, req: any) {
   const token = (process.env.TELEGRAM_BOT_TOKEN || DEFAULT_BOT_TOKEN).trim();
   const adminChatId = (process.env.TELEGRAM_ADMIN_ID || DEFAULT_ADMIN_ID).trim();
 
-  let tgRes = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      chat_id: adminChatId,
-      text: messageText,
-      parse_mode: 'HTML',
-      ...(sanitizedKeyboard.length > 0 ? { reply_markup: { inline_keyboard: sanitizedKeyboard } } : {})
-    })
-  });
-
-  let result = await tgRes.json();
-
-  if (!result || !result.ok) {
-    const fallbackRes = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+  const sendTelegramTask = async () => {
+    const tgRes = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         chat_id: adminChatId,
-        text: messageText.replace(/<[^>]*>/g, '')
+        text: messageText,
+        parse_mode: 'HTML',
+        ...(sanitizedKeyboard.length > 0 ? { reply_markup: { inline_keyboard: sanitizedKeyboard } } : {})
       })
     });
-    result = await fallbackRes.json();
-  }
+
+    let tgResult = await tgRes.json();
+
+    if (!tgResult || !tgResult.ok) {
+      const fallbackRes = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: adminChatId,
+          text: messageText.replace(/<[^>]*>/g, '')
+        })
+      });
+      tgResult = await fallbackRes.json();
+    }
+
+    return tgResult;
+  };
+
+  // Run Telegram and Activepieces webhook independently in parallel so neither blocks or fails the other
+  const [telegramOutcome, webhookOutcome] = await Promise.allSettled([
+    sendTelegramTask(),
+    dispatchActivepiecesBookingWebhook(booking)
+  ]);
+
+  const result = telegramOutcome.status === 'fulfilled'
+    ? telegramOutcome.value
+    : { ok: false, error: 'telegram_dispatch_failed' };
+
+  const webhook = webhookOutcome.status === 'fulfilled'
+    ? webhookOutcome.value
+    : { ok: false, reason: 'unexpected_error' };
 
   // Trigger FCM in background
   sendFcmNotification({
@@ -324,7 +492,7 @@ async function handleBookingNotification(booking: any, req: any) {
     eventType: 'new_booking'
   }).catch(err => console.warn('[FCM dispatch error]:', err));
 
-  return { ok: true, result };
+  return { ok: true, result, webhook };
 }
 
 async function handleReviewNotification(review: any) {

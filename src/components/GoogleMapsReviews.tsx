@@ -455,13 +455,9 @@ export const GoogleMapsReviews: React.FC<GoogleMapsReviewsProps> = ({
             <div className="flex flex-wrap items-center gap-2 text-xs text-gray-400">
               <GoogleBadgeSvg className="w-4 h-4" />
               <span>
-                {dataSource === 'places_fallback'
-                  ? lang === 'ar'
-                    ? 'Google Places API · عرض تمهيدي محدود'
-                    : 'Google Places API · Limited Preview'
-                  : lang === 'ar'
-                    ? 'Google Business Profile · تقييمات عملاء حقيقية'
-                    : 'Google Business Profile · Genuine Customer Reviews'}
+                {lang === 'ar'
+                  ? 'تقييمات حقيقية لعملاء DR.FIX عبر خرائط جوجل'
+                  : 'Genuine DR.FIX Customer Reviews on Google Maps'}
               </span>
             </div>
             <h2 className="text-2xl md:text-4xl font-display font-black italic tracking-tight text-white text-balance">
@@ -566,14 +562,14 @@ export const GoogleMapsReviews: React.FC<GoogleMapsReviewsProps> = ({
         )}
 
         {/* Phase 2 Transparent Fallback Notice when using Places API (max 5 reviews) */}
-        {!loading && dataSource === 'places_fallback' && placeData && (
+        {!loading && dataSource === 'places_fallback' && placeData && reviews.length > 0 && (
           <div className="bg-amber-500/[0.06] border border-amber-500/25 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-200">
             <div className="flex items-start sm:items-center gap-2.5">
               <Info className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
               <span>
                 {lang === 'ar'
-                  ? `يتم حالياً عرض أحدث ${reviews.length} تقييمات عبر Google Places API كوضع بديل (الحد الأقصى 5 تقييمات من Places API). لعرض كافة التقييمات مع زر تحميل المزيد، يلزم تفعيل ربط Google Business Profile API.`
-                  : `Showing up to ${reviews.length} reviews via Google Places API fallback (Google Places API is limited to 5 reviews). Connect & approve Google Business Profile API to paginate all reviews.`}
+                  ? `نعرض هنا أبرز ${reviews.length} تقييمات من خرائط جوجل، ويمكنك قراءة جميع الـ ${totalCount} تقييم مباشرة على صفحتنا في جوجل.`
+                  : `Showing ${reviews.length} highlighted reviews from Google Maps. Read all ${totalCount} reviews directly on Google.`}
               </span>
             </div>
             {viewAllReviewsHref && (

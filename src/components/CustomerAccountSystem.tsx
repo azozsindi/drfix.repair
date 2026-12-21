@@ -7,17 +7,9 @@ import {
   TrendingUp, Navigation, Activity
 } from 'lucide-react';
 import { 
-  doc, setDoc, getDoc, updateDoc, addDoc, deleteDoc, collection, query, where, onSnapshot, serverTimestamp, getDocs, limit
+  addDoc, collection, serverTimestamp
 } from 'firebase/firestore';
-import { 
-  GoogleAuthProvider, 
-  signInWithPopup, 
-  setPersistence, 
-  browserLocalPersistence, 
-  indexedDBLocalPersistence,
-  onAuthStateChanged
-} from 'firebase/auth';
-import { db, auth, firebaseConfig } from '../firebase';
+import { db } from '../firebase';
 import { CustomerProfile, CustomerCar, MaintenanceRecord, sortBookingsNewestFirst } from '../types';
 import { CustomerVisualReport } from './CustomerVisualReport';
 import { useScrollLock } from '../lib/scrollLock';
@@ -218,280 +210,12 @@ export const deduplicateCarsList = (cars: CustomerCar[] = [], removedSignatures:
   return result;
 };
 
-// Notification dispatcher when a customer registers or joins
-export const notifyAdminNewCustomerRegistration = async (params: {
+interface TawkedOtpChallenge {
+  token: string;
+  maskedPhone: string;
   name: string;
-  phone?: string;
-  email?: string;
-  car?: { make?: string; model?: string; year?: string };
-  source: 'google' | 'phone_register' | 'quick_booking';
-}) => {
-  try {
-    const rawPhone = (params.phone || '').trim();
-    const cleanDigits = rawPhone.replace(/\D/g, '');
-    let intPhone = '';
-    if (cleanDigits.startsWith('00966')) {
-      intPhone = cleanDigits.slice(2);
-    } else if (cleanDigits.startsWith('05')) {
-      intPhone = '966' + cleanDigits.slice(1);
-    } else if (cleanDigits.startsWith('5') && cleanDigits.length === 9) {
-      intPhone = '966' + cleanDigits;
-    } else if (cleanDigits.startsWith('0') && !cleanDigits.startsWith('966')) {
-      intPhone = '966' + cleanDigits.replace(/^0+/, '');
-    } else if (!cleanDigits.startsWith('966') && cleanDigits.length === 9) {
-      intPhone = '966' + cleanDigits;
-    }
-
-    const saudiTime = new Intl.DateTimeFormat('ar-SA', {
-      dateStyle: 'medium',
-      timeStyle: 'short',
-      timeZone: 'Asia/Riyadh'
-    }).format(new Date());
-
-    const sourceArabic = params.source === 'google' 
-      ? 'جوجل Google 🌐' 
-      : params.source === 'quick_booking'
-      ? 'فتح ملف تلقائي عبر حجز صيانة 🚗'
-      : 'تسجيل حساب جديد 📱';
-
-    const carText = params.car && (params.car.model || params.car.make)
-      ? `${params.car.make || ''} ${params.car.model || ''} ${params.car.year ? `(${params.car.year})` : ''}`.trim()
-      : '';
-
-    // 1. Try server-side notification endpoint
-    let serverSent = false;
-    try {
-      const res = await fetch('/api/notify-customer-registration', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: params.name || 'عميل كريم',
-          phone: rawPhone,
-          email: params.email || '',
-          source: params.source,
-          car: carText
-        })
-      });
-      if (res.ok) {
-        const json = await res.json();
-        if (json && json.ok) serverSent = true;
-      }
-    } catch (e) {
-      console.warn('Server registration notification failed, falling back to direct:', e);
-    }
-
-    // 2. Direct fallback to Telegram bot if server-side wasn't delivered
-    if (!serverSent) {
-      const tgText = `🔔 <b>تسجيل عميل جديد في DR.FIX</b> 👤\n` +
-        `━━━━━━━━━━━━━━━━━━\n` +
-        `👤 <b>اسم العميل:</b> ${params.name || 'عميل كريم'}\n` +
-        (rawPhone ? `📱 <b>رقم الجوال:</b> <code>${rawPhone}</code>\n` : '') +
-        (params.email ? `📧 <b>البريد:</b> <code>${params.email}</code>\n` : '') +
-        (carText ? `🚗 <b>السيارة:</b> ${carText}\n` : '') +
-        `🔑 <b>طريقة التسجيل:</b> ${sourceArabic}\n` +
-        `⏰ <b>التوقيت:</b> ${saudiTime}\n` +
-        `━━━━━━━━━━━━━━━━━━`;
-
-      const token = '8172576765:AAHhOYxpOlaX-Ly0FlN4dHtbHx9t4QYNLQE';
-      const chatId = '867105778';
-
-      let replyMarkup: any = undefined;
-      if (intPhone) {
-        replyMarkup = {
-          inline_keyboard: [
-            [
-              { text: '💬 محادثة واتساب', url: `https://wa.me/${intPhone}` },
-              { text: '📞 اتصال بالعميل', url: `tel:${rawPhone || intPhone}` }
-            ]
-          ]
-        };
-      }
-
-      fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: chatId,
-          text: tgText,
-          parse_mode: 'HTML',
-          reply_markup: replyMarkup
-        })
-      }).catch(err => console.warn('Direct Telegram customer notification error:', err));
-    }
-
-    // 3. Record in Firestore 'notifications' collection
-    await addDoc(collection(db, 'notifications'), {
-      type: 'new_customer_registration',
-      title: 'تسجيل عميل جديد 👤',
-      body: `انضم عميل جديد: ${params.name || 'عميل'} ${rawPhone ? `(${rawPhone})` : ''}`,
-      customerName: params.name || 'عميل',
-      customerPhone: rawPhone,
-      customerEmail: params.email || '',
-      source: params.source,
-      car: carText || null,
-      createdAt: serverTimestamp(),
-      read: false
-    }).catch(err => console.warn('Firestore notification add error:', err));
-
-    // 4. Dispatch browser custom event for active admin
-    window.dispatchEvent(new CustomEvent('drfix_admin_new_customer', { detail: params }));
-  } catch (err) {
-    console.warn('notifyAdminNewCustomerRegistration error:', err);
-  }
-};
-
-// Auto-sync customer cars from maintenance bookings and legacy vehicle files
-export const syncCustomerCarsWithBookings = async (
-  currentCustomer: CustomerProfile
-): Promise<CustomerProfile> => {
-  if (!currentCustomer?.id) return currentCustomer;
-
-  try {
-    const rawPhone = (currentCustomer.phone || '').trim();
-    const cleanDigits = rawPhone.replace(/\D/g, '');
-    let shortPhone = cleanDigits;
-    if (cleanDigits.startsWith('966')) shortPhone = '0' + cleanDigits.slice(3);
-    else if (cleanDigits.startsWith('00966')) shortPhone = '0' + cleanDigits.slice(5);
-    else if (cleanDigits.startsWith('5')) shortPhone = '0' + cleanDigits;
-
-    const phoneVariants = Array.from(new Set([
-      rawPhone,
-      cleanDigits,
-      shortPhone,
-      shortPhone ? `+966${shortPhone.slice(1)}` : '',
-      shortPhone ? `966${shortPhone.slice(1)}` : '',
-      rawPhone.replace(/\+/g, ''),
-      rawPhone.replace(/\s+/g, '')
-    ].filter(Boolean))) as string[];
-
-    const removedSignatures: string[] = Array.isArray(currentCustomer.removedCars)
-      ? currentCustomer.removedCars
-      : [];
-
-    // 0. Clean and deduplicate existing cars list
-    const initialCars = Array.isArray(currentCustomer.cars) ? currentCustomer.cars : [];
-    let currentCars = deduplicateCarsList(initialCars, removedSignatures);
-    let hasChanges = currentCars.length !== initialCars.length;
-
-    // 1. Sync from legacy 'vehicles' field if present on customer doc
-    const legacyVehicles: any[] = Array.isArray((currentCustomer as any).vehicles)
-      ? (currentCustomer as any).vehicles
-      : [];
-
-    legacyVehicles.forEach((v: any) => {
-      const rawMake = (v.make || '').trim();
-      const rawModel = (v.model || '').trim();
-      if (!rawMake && !rawModel) return;
-
-      const make = cleanCarMake(rawMake, rawModel);
-      const year = cleanCarYear(v.year, rawModel) || (v.year || '').toString().trim() || new Date().getFullYear().toString();
-      const model = cleanCarModel(make, rawModel, year);
-      const plate = (v.plateNumber || '').trim();
-
-      const candidateCar: CustomerCar = {
-        id: 'car_sync_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
-        make,
-        model,
-        year,
-        plateNumber: plate,
-        addedAt: new Date().toISOString()
-      };
-
-      const sig = getCarSignature(make, model, plate, year);
-      if (removedSignatures.includes(sig)) return;
-
-      const exists = currentCars.some((c) => areCarsEqual(c, candidateCar));
-      if (!exists) {
-        currentCars.push(candidateCar);
-        hasChanges = true;
-      }
-    });
-
-    // 2. Fetch past and current bookings via secure authenticated API without exposing full maintenance collection
-    const fetchedBookings: any[] = [];
-    try {
-      const qParams = new URLSearchParams();
-      if (currentCustomer.googleUid) qParams.set('googleUid', currentCustomer.googleUid);
-      if (currentCustomer.phone) qParams.set('phone', currentCustomer.phone);
-      
-      const res = await fetch(`/api/customer/my-bookings?${qParams.toString()}`);
-      const data = await res.json();
-      if (data.success && Array.isArray(data.bookings)) {
-        fetchedBookings.push(...data.bookings);
-      }
-    } catch (err) {
-      console.warn('Customer bookings API fetch error:', err);
-    }
-
-    // 3. Extract and merge unique cars from bookings
-    fetchedBookings.forEach((b: any) => {
-      const bMake = (b.carMake || '').trim();
-      const bModel = (b.carModel || '').trim();
-      if (!bMake && !bModel) return;
-
-      const make = cleanCarMake(bMake, bModel);
-      const year = cleanCarYear(b.carYear, bModel) || (b.carYear || '').toString().trim() || new Date().getFullYear().toString();
-      const model = cleanCarModel(make, bModel, year);
-      const plate = (b.plateNumber || '').trim();
-
-      const candidateCar: CustomerCar = {
-        id: 'car_booking_' + (b.id || Date.now()) + '_' + Math.random().toString(36).substring(2, 6),
-        make,
-        model,
-        year,
-        plateNumber: plate,
-        addedAt: new Date().toISOString()
-      };
-
-      const sig = getCarSignature(make, model, plate, year);
-      if (removedSignatures.includes(sig)) return;
-
-      const exists = currentCars.some((c) => areCarsEqual(c, candidateCar));
-      if (!exists) {
-        currentCars.push(candidateCar);
-        hasChanges = true;
-      }
-    });
-
-    // Run final deduplication
-    const finalCleanCars = deduplicateCarsList(currentCars, removedSignatures);
-    if (finalCleanCars.length !== initialCars.length || JSON.stringify(finalCleanCars) !== JSON.stringify(initialCars)) {
-      hasChanges = true;
-      currentCars = finalCleanCars;
-    }
-
-    if (hasChanges) {
-      const customerRef = doc(db, 'customers', currentCustomer.id);
-      await updateDoc(customerRef, {
-        cars: currentCars,
-        updatedAt: serverTimestamp()
-      }).catch(err => console.warn('Could not update customer cars in Firestore:', err));
-
-      if (currentCustomer.phone && currentCustomer.phone !== currentCustomer.id) {
-        try {
-          const directPhoneRef = doc(db, 'customers', currentCustomer.phone);
-          const pSnap = await getDoc(directPhoneRef);
-          if (pSnap.exists()) {
-            await updateDoc(directPhoneRef, {
-              cars: currentCars,
-              updatedAt: serverTimestamp()
-            });
-          }
-        } catch {}
-      }
-
-      const updated = { ...currentCustomer, cars: currentCars };
-      try {
-        localStorage.setItem('drfix_customer_session', JSON.stringify(updated));
-      } catch {}
-      return updated;
-    }
-  } catch (err) {
-    console.warn('syncCustomerCarsWithBookings error:', err);
-  }
-
-  return currentCustomer;
-};
+  phone: string;
+}
 
 interface CustomerContextType {
   customer: CustomerProfile | null;
@@ -500,32 +224,17 @@ interface CustomerContextType {
   setIsAuthOpen: (open: boolean) => void;
   isPortalOpen: boolean;
   setIsPortalOpen: (open: boolean) => void;
-  isMandatoryPhoneModalOpen: boolean;
-  setIsMandatoryPhoneModalOpen: (open: boolean) => void;
-  authMode: 'login' | 'register';
-  setAuthMode: (mode: 'login' | 'register') => void;
-  login: (phone: string, pass?: string) => Promise<{ success: boolean; error?: string }>;
-  loginWithGoogle: () => Promise<{ success: boolean; error?: string }>;
-  register: (name: string, phone: string, pass?: string, initialCar?: Partial<CustomerCar>) => Promise<{ success: boolean; error?: string }>;
+  startTawkedOtp: (name: string, phone: string) => Promise<{ success: boolean; maskedPhone?: string; cooldownSeconds?: number; error?: string }>;
+  verifyTawkedOtp: (code: string) => Promise<{ success: boolean; isNewAccount?: boolean; error?: string }>;
+  resendTawkedOtp: () => Promise<{ success: boolean; cooldownSeconds?: number; error?: string }>;
+  otpChallenge: TawkedOtpChallenge | null;
+  clearOtpChallenge: () => void;
+  getCustomerAuthHeaders: () => Record<string, string>;
   logout: () => void;
-  addCar: (car: Omit<CustomerCar, 'id' | 'addedAt'>) => Promise<boolean>;
+  addCar: (car: Omit<CustomerCar, "id" | "addedAt">) => Promise<boolean>;
   removeCar: (carId: string) => Promise<boolean>;
   updateProfile: (data: Partial<CustomerProfile>) => Promise<boolean>;
   prefillBookingWithCar: (car: CustomerCar) => void;
-  saveMandatoryPhone: (phone: string) => Promise<{ 
-    success: boolean; 
-    requiresVerification?: boolean; 
-    existingCustomerName?: string; 
-    error?: string; 
-  }>;
-  verifyPhoneOtp: (code: string) => Promise<{ success: boolean; error?: string }>;
-  pendingVerification: {
-    phone: string;
-    customerId: string;
-    customerName: string;
-    expiresAt: number;
-  } | null;
-  cancelPhoneVerification: () => void;
 }
 
 const CustomerContext = createContext<CustomerContextType | undefined>(undefined);
@@ -533,173 +242,70 @@ const CustomerContext = createContext<CustomerContextType | undefined>(undefined
 export const useCustomer = () => {
   const context = useContext(CustomerContext);
   if (!context) {
-    throw new Error('useCustomer must be used within a CustomerProvider');
+    throw new Error("useCustomer must be used within a CustomerProvider");
   }
   return context;
 };
 
 export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [customer, setCustomer] = useState<CustomerProfile | null>(() => {
-    try {
-      const saved = localStorage.getItem('drfix_customer_session');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed && Array.isArray(parsed.cars)) {
-          parsed.cars = deduplicateCarsList(parsed.cars, parsed.removedCars || []);
-        }
-        return parsed;
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  });
+  const [customer, setCustomer] = useState<CustomerProfile | null>(null);
   const [loading, setLoading] = useState(false);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [isPortalOpen, setIsPortalOpen] = useState(false);
-  const [isMandatoryPhoneModalOpen, setIsMandatoryPhoneModalOpen] = useState(false);
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
-  const [pendingVerification, setPendingVerification] = useState<{
-    phone: string;
-    customerId: string;
-    customerName: string;
-    expiresAt: number;
-  } | null>(null);
+  const [otpChallenge, setOtpChallenge] = useState<TawkedOtpChallenge | null>(null);
+  const sessionTokenRef = useRef<string | null>(null);
 
-  const cancelPhoneVerification = () => {
-    setPendingVerification(null);
+  const getCustomerAuthHeaders = (): Record<string, string> => {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      "X-Requested-With": "XMLHttpRequest"
+    };
+    if (sessionTokenRef.current) {
+      headers["Authorization"] = `Bearer ${sessionTokenRef.current}`;
+    }
+    return headers;
   };
 
-  // Enforce mandatory Saudi mobile phone entry for any Google-authenticated customer
-  useEffect(() => {
-    if (customer && customer.googleUid) {
-      const hasValidPhone = isValidSaudiMobile(customer.phone);
-      if (!hasValidPhone || pendingVerification) {
-        setIsMandatoryPhoneModalOpen(true);
-        setIsPortalOpen(false);
-      } else {
-        setIsMandatoryPhoneModalOpen(false);
-      }
-    } else {
-      setIsMandatoryPhoneModalOpen(false);
-    }
-  }, [customer?.id, customer?.phone, customer?.googleUid, pendingVerification]);
+  const clearOtpChallenge = () => {
+    setOtpChallenge(null);
+  };
 
-  // Real-time listener for admin approval while waiting for verification
+  // Wipe any leftover legacy localStorage customer keys and restore ONLY verified Tawked OTP session from server cookie
   useEffect(() => {
-    if (!pendingVerification?.customerId || !customer?.googleUid) return;
-    const targetRef = doc(db, 'customers', pendingVerification.customerId);
-    const unsub = onSnapshot(targetRef, (snap) => {
-      if (snap.exists()) {
-        const data = snap.data() as CustomerProfile;
-        if (data.linkVerificationStatus === 'verified' && data.googleUid === customer.googleUid) {
-          // Admin approved in real-time! Finalize session immediately!
-          const cleanCars = deduplicateCarsList(Array.isArray(data.cars) ? data.cars : [], data.removedCars || []);
-          const verifiedCustomer: CustomerProfile = {
-            ...data,
-            id: snap.id,
-            cars: cleanCars,
-            phone: data.phone || pendingVerification.phone
-          };
-          setCustomer(verifiedCustomer);
-          try {
-            localStorage.setItem('drfix_customer_session', JSON.stringify(verifiedCustomer));
-            localStorage.setItem('drfix_customer_phone', verifiedCustomer.phone);
-          } catch {}
-          setPendingVerification(null);
-          setIsMandatoryPhoneModalOpen(false);
-          setIsPortalOpen(true);
-        }
-      }
-    }, (err) => {
-      const errStr = err instanceof Error ? err.message : String(err);
-      if (errStr.includes('Quota') || errStr.includes('RESOURCE_EXHAUSTED') || errStr.includes('quota metric')) {
-        try { unsub(); } catch {}
-      }
-    });
-    return () => unsub();
-  }, [pendingVerification?.customerId, customer?.googleUid]);
-
-  // Real-time synchronization of customer document if logged in
-  useEffect(() => {
-    // Initialize local auth persistence once on mount
     try {
-      setPersistence(auth, indexedDBLocalPersistence).catch(() => {
-        setPersistence(auth, browserLocalPersistence).catch(() => {});
-      });
+      localStorage.removeItem("drfix_customer_session");
+      localStorage.removeItem("drfix_customer_phone");
+      localStorage.removeItem("drfix_customer_logged_out");
     } catch {}
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch("/api/customer-auth/me", {
+          method: "GET",
+          credentials: "include",
+          headers: getCustomerAuthHeaders()
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!cancelled && data?.ok && data.authenticated && data.customer) {
+          const cleanCars = deduplicateCarsList(
+            Array.isArray(data.customer.cars) ? data.customer.cars : [],
+            data.customer.removedCars || []
+          );
+          setCustomer({ ...data.customer, cars: cleanCars });
+        }
+      } catch (err) {
+        console.warn("Customer session restore check failed:", err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  // Real-time synchronization of customer document if logged in
+  // Listen for custom portal/auth open events
   useEffect(() => {
-    if (!customer?.id) return;
-    const ref = doc(db, 'customers', customer.id);
-    const unsub = onSnapshot(ref, (snap) => {
-      if (snap.exists()) {
-        const data = snap.data() as CustomerProfile;
-        const rawCars: CustomerCar[] = Array.isArray(data.cars) ? data.cars : [];
-        const cleanCars = deduplicateCarsList(rawCars, data.removedCars || []);
-
-        // Self-heal corrupted or duplicate entries in Firestore immediately!
-        if (cleanCars.length !== rawCars.length || JSON.stringify(cleanCars) !== JSON.stringify(rawCars)) {
-          updateDoc(ref, {
-            cars: cleanCars,
-            updatedAt: serverTimestamp()
-          }).catch(err => console.warn('Could not self-heal cars in Firestore:', err));
-
-          if (data.phone && data.phone !== snap.id) {
-            try {
-              updateDoc(doc(db, 'customers', data.phone), {
-                cars: cleanCars,
-                updatedAt: serverTimestamp()
-              }).catch(() => {});
-            } catch {}
-          }
-        }
-
-        const updated = { ...data, id: snap.id, cars: cleanCars };
-        setCustomer(updated);
-        try {
-          localStorage.setItem('drfix_customer_session', JSON.stringify(updated));
-        } catch {}
-      }
-    }, (err) => {
-      const errStr = err instanceof Error ? err.message : String(err);
-      if (errStr.includes('Quota') || errStr.includes('RESOURCE_EXHAUSTED') || errStr.includes('quota metric')) {
-        console.warn('[Firestore Quota] Customer real-time sync paused, using local profile session.');
-        try { unsub(); } catch {}
-      } else {
-        console.error('Customer sync error:', err);
-      }
-    });
-
-    // Initial background car sync
-    syncCustomerCarsWithBookings(customer).then(updated => {
-      if (updated && updated.cars && updated.cars.length !== (customer.cars || []).length) {
-        setCustomer(updated);
-      }
-    }).catch(() => {});
-
-    return () => unsub();
-  }, [customer?.id]);
-
-  // Listen to new bookings created anywhere in app to auto-sync cars, and portal open requests
-  useEffect(() => {
-    const handleCarsUpdateEvent = () => {
-      if (customer?.id) {
-        syncCustomerCarsWithBookings(customer).then(updated => {
-          if (updated) setCustomer(updated);
-        }).catch(() => {});
-      } else {
-        try {
-          const saved = localStorage.getItem('drfix_customer_session');
-          if (saved) {
-            const parsed = JSON.parse(saved);
-            if (parsed) setCustomer(parsed);
-          }
-        } catch {}
-      }
-    };
     const handleOpenPortal = () => {
       if (customer) {
         setIsPortalOpen(true);
@@ -711,807 +317,211 @@ export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setIsAuthOpen(true);
     };
 
-    window.addEventListener('drfix_customer_cars_updated', handleCarsUpdateEvent);
-    window.addEventListener('drfix_open_portal', handleOpenPortal);
-    window.addEventListener('drfix_open_auth', handleOpenAuth);
-
+    window.addEventListener("drfix_open_portal", handleOpenPortal);
+    window.addEventListener("drfix_open_auth", handleOpenAuth);
     return () => {
-      window.removeEventListener('drfix_customer_cars_updated', handleCarsUpdateEvent);
-      window.removeEventListener('drfix_open_portal', handleOpenPortal);
-      window.removeEventListener('drfix_open_auth', handleOpenAuth);
+      window.removeEventListener("drfix_open_portal", handleOpenPortal);
+      window.removeEventListener("drfix_open_auth", handleOpenAuth);
     };
   }, [customer]);
 
-  const login = async (rawPhone: string, pass?: string): Promise<{ success: boolean; error?: string }> => {
+  // Tawked Verify OTP Flow — Step 1: Send OTP
+  const startTawkedOtp = async (
+    rawName: string,
+    rawPhone: string
+  ): Promise<{ success: boolean; maskedPhone?: string; cooldownSeconds?: number; error?: string }> => {
+    const cleanName = rawName.trim().replace(/\s+/g, " ");
     const phone = cleanSaudiPhone(rawPhone);
-    if (!phone || phone.length < 10) {
-      return { success: false, error: 'يرجى إدخال رقم جوال صحيح (مثال: 05xxxxxxxx)' };
+    if (!cleanName || cleanName.length < 2) {
+      return { success: false, error: "يرجى إدخال اسمك الكامل (حرفين على الأقل)." };
     }
-    setLoading(true);
-    try {
-      const res = await fetch('/api/customer/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone, password: pass })
-      });
-      const data = await res.json();
-
-      if (!res.ok || !data.success || !data.customer) {
-        setLoading(false);
-        return { success: false, error: data.message || 'تعذر تسجيل الدخول برقم الجوال' };
-      }
-
-      const rawCars = Array.isArray(data.customer.cars) ? data.customer.cars : [];
-      const cleanCars = deduplicateCarsList(rawCars, data.customer.removedCars || []);
-
-      const loggedUser: CustomerProfile = {
-        ...data.customer,
-        id: data.customer.id || phone,
-        phone: data.customer.phone || phone,
-        cars: cleanCars
-      };
-
-      setCustomer(loggedUser);
-      try {
-        localStorage.setItem('drfix_customer_session', JSON.stringify(loggedUser));
-        localStorage.removeItem('drfix_customer_logged_out');
-      } catch {}
-
-      // Auto-sync cars from past/current bookings into customer profile
-      syncCustomerCarsWithBookings(loggedUser).then(synced => {
-        if (synced && synced.cars && synced.cars.length !== loggedUser.cars.length) {
-          setCustomer(synced);
-        }
-      }).catch(() => {});
-
-      setIsAuthOpen(false);
-      setIsPortalOpen(true);
-      setLoading(false);
-      return { success: true };
-    } catch (err: any) {
-      console.error('Login error:', err);
-      setLoading(false);
-      return { success: false, error: 'حدث خطأ أثناء الاتصال بالخادم. يرجى المحاولة مرة أخرى.' };
-    }
-  };
-
-  const handleGoogleUserSuccess = async (user: {
-    uid: string;
-    displayName?: string | null;
-    email?: string | null;
-    photoURL?: string | null;
-    phoneNumber?: string | null;
-  }): Promise<{ success: boolean; error?: string }> => {
-    try {
-      const cleanEmail = (user.email || '').trim().toLowerCase();
-      const rawUserPhone = user.phoneNumber ? cleanSaudiPhone(user.phoneNumber) : '';
-      let cachedPhone = '';
-      try {
-        cachedPhone = cleanSaudiPhone(localStorage.getItem('drfix_customer_phone') || '');
-      } catch {}
-
-      // 1. Identify returning customer for this specific Google account
-      // Search by user.uid directly or googleUid field or verified email
-      let existingCustomer: CustomerProfile | null = null;
-      let existingDocRef: any = null;
-
-      // a. Check direct doc at customers/{user.uid}
-      const uidRef = doc(db, 'customers', user.uid);
-      try {
-        const uidSnap = await getDoc(uidRef);
-        if (uidSnap.exists()) {
-          existingCustomer = { ...uidSnap.data(), id: uidSnap.id } as CustomerProfile;
-          existingDocRef = uidRef;
-        }
-      } catch (e) {
-        console.warn('UID check warning:', e);
-      }
-
-      // b. Check by googleUid query
-      if (!existingCustomer) {
-        try {
-          const qGoogle = query(collection(db, 'customers'), where('googleUid', '==', user.uid));
-          const gSnap = await getDocs(qGoogle);
-          if (!gSnap.empty) {
-            const found = gSnap.docs[0];
-            existingCustomer = { ...found.data(), id: found.id } as CustomerProfile;
-            existingDocRef = doc(db, 'customers', found.id);
-          }
-        } catch (e) {}
-      }
-
-      // c. Check by email query
-      if (!existingCustomer && cleanEmail) {
-        try {
-          const qEmail = query(collection(db, 'customers'), where('email', '==', cleanEmail));
-          const eSnap = await getDocs(qEmail);
-          if (!eSnap.empty) {
-            const found = eSnap.docs[0];
-            existingCustomer = { ...found.data(), id: found.id } as CustomerProfile;
-            existingDocRef = doc(db, 'customers', found.id);
-          }
-        } catch (e) {}
-      }
-
-      let profile: CustomerProfile;
-
-      if (existingCustomer && existingDocRef) {
-        // Returning customer: keep their existing profile completely intact
-        // Update googleUid and lastLoginAt safely without deleting or merging any other records
-        profile = {
-          ...existingCustomer,
-          googleUid: user.uid,
-          email: user.email || existingCustomer.email || '',
-          photoURL: user.photoURL || existingCustomer.photoURL,
-          name: existingCustomer.name && existingCustomer.name !== 'عميل كريم' 
-            ? existingCustomer.name 
-            : (user.displayName || existingCustomer.name || 'عميل كريم')
-        };
-
-        await updateDoc(existingDocRef, {
-          googleUid: user.uid,
-          email: profile.email,
-          photoURL: profile.photoURL || null,
-          lastLoginAt: serverTimestamp(),
-          updatedAt: serverTimestamp()
-        }).catch(err => console.warn('Customer update warning:', err));
-      } else {
-        // Brand new Google customer: In-memory session ONLY!
-        // DO NOT write an empty document to Firestore yet, preventing duplicate/orphan records!
-        profile = {
-          id: user.uid,
-          name: user.displayName || 'عميل كريم',
-          email: user.email || '',
-          phone: '',
-          photoURL: user.photoURL || undefined,
-          googleUid: user.uid,
-          cars: [],
-          totalVisits: 0,
-          totalSpent: 0,
-          status: 'new',
-          isPendingPhone: true,
-          createdAt: new Date().toISOString() as any,
-          updatedAt: new Date().toISOString() as any
-        };
-      }
-
-      setCustomer(profile);
-      try {
-        localStorage.setItem('drfix_customer_session', JSON.stringify(profile));
-        localStorage.removeItem('drfix_customer_logged_out');
-        if (profile.phone) {
-          localStorage.setItem('drfix_customer_phone', profile.phone);
-        }
-      } catch {}
-
-      // Auto-sync cars from maintenance bookings if phone exists
-      if (profile.phone) {
-        syncCustomerCarsWithBookings(profile).then(synced => {
-          if (synced && synced.cars && synced.cars.length !== profile.cars.length) {
-            setCustomer(synced);
-          }
-        }).catch(() => {});
-      }
-
-      // Check if mobile phone is valid Saudi format
-      const hasValidPhone = isValidSaudiMobile(profile.phone);
-      if (!hasValidPhone) {
-        setIsMandatoryPhoneModalOpen(true);
-        setIsPortalOpen(false);
-      } else {
-        setIsMandatoryPhoneModalOpen(false);
-        setIsPortalOpen(true);
-      }
-
-      setIsAuthOpen(false);
-      setLoading(false);
-      return { success: true };
-    } catch (err: any) {
-      console.error('Google user process error:', err);
-      setLoading(false);
-      return { 
-        success: false, 
-        error: 'حدث خطأ أثناء مزامنة بيانات حساب Google. يرجى المحاولة مجدداً.' 
-      };
-    }
-  };
-
-  // Saves and links mandatory Saudi mobile phone number to the current Google customer profile
-  const saveMandatoryPhone = async (rawPhone: string): Promise<{ 
-    success: boolean; 
-    requiresVerification?: boolean; 
-    existingCustomerName?: string; 
-    error?: string; 
-  }> => {
-    if (!customer) {
-      return { success: false, error: 'لم يتم العثور على جلسة مستخدم نشطة. يرجى تسجيل الدخول مجدداً.' };
-    }
-
-    const cleaned = cleanSaudiPhone(rawPhone);
-    if (!cleaned || !cleaned.startsWith('05') || cleaned.length !== 10) {
-      return { 
-        success: false, 
-        error: 'يرجى إدخال رقم جوال سعودي صحيح يبدأ بـ 05 ويتكون من 10 أرقام (مثال: 05XXXXXXXX).' 
-      };
+    if (!isValidSaudiMobile(phone)) {
+      return { success: false, error: "يرجى إدخال رقم جوال سعودي صحيح يبدأ بـ 05 ومكون من 10 أرقام." };
     }
 
     setLoading(true);
-
-    let serverData: any = null;
-    let isSpecificServerError = false;
-    let specificErrorMessage = '';
-
     try {
-      // 1. Try secure backend endpoint first
-      const res = await fetch('/api/customer-link/request', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          phone: cleaned,
-          googleUid: customer.googleUid || customer.id || auth.currentUser?.uid,
-          email: customer.email || auth.currentUser?.email || '',
-          name: customer.name || auth.currentUser?.displayName || '',
-          photoURL: customer.photoURL || auth.currentUser?.photoURL || null
-        })
+      const res = await fetch("/api/customer-auth/start", {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest"
+        },
+        body: JSON.stringify({ name: cleanName, phone })
       });
-
-      if (res.ok) {
-        serverData = await res.json().catch(() => null);
-      } else {
-        const errJson = await res.json().catch(() => null);
-        if (errJson && errJson.error) {
-          isSpecificServerError = true;
-          specificErrorMessage = errJson.error;
-        }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok || !data?.challengeToken) {
+        return {
+          success: false,
+          error: data?.message || "تعذر إرسال رمز التحقق حالياً. يرجى المحاولة مجدداً."
+        };
       }
-    } catch (netErr) {
-      console.warn('Backend link fetch unreachable, falling back to direct client persistence:', netErr);
-    }
-
-    // If server returned a business rejection (e.g. phone already linked to another Google account)
-    if (isSpecificServerError && specificErrorMessage) {
-      setLoading(false);
-      return { success: false, error: specificErrorMessage };
-    }
-
-    // Case 1: Server returned ready-to-use profile
-    if (serverData && serverData.profile) {
-      const fullProfile: CustomerProfile = {
-        ...customer,
-        ...serverData.profile,
-        id: serverData.profile.id || serverData.customerId || customer.googleUid || customer.id,
-        phone: cleaned,
-        isPendingPhone: false
+      setOtpChallenge({
+        token: data.challengeToken,
+        maskedPhone: data.maskedPhone || phone,
+        name: cleanName,
+        phone
+      });
+      return {
+        success: true,
+        maskedPhone: data.maskedPhone || phone,
+        cooldownSeconds: Number(data.cooldownSeconds || 60)
       };
-
-      notifyAdminNewCustomerRegistration({
-        name: fullProfile.name,
-        email: fullProfile.email,
-        phone: cleaned,
-        source: 'google'
-      });
-
-      setCustomer(fullProfile);
-      try {
-        localStorage.setItem('drfix_customer_session', JSON.stringify(fullProfile));
-        localStorage.setItem('drfix_customer_phone', cleaned);
-        localStorage.removeItem('drfix_customer_logged_out');
-      } catch {}
-
-      syncCustomerCarsWithBookings(fullProfile).catch(() => {});
-
-      setIsMandatoryPhoneModalOpen(false);
-      setIsPortalOpen(true);
-      setLoading(false);
-      return { success: true };
-    }
-
-    // Case 2: Server requires verification (OTP / WhatsApp approval)
-    if (serverData && serverData.requiresVerification) {
-      setPendingVerification({
-        phone: serverData.phone,
-        customerId: serverData.customerId,
-        customerName: serverData.customerName || 'عميل كريم',
-        expiresAt: serverData.expiresAt
-      });
-      setLoading(false);
+    } catch {
       return {
         success: false,
-        requiresVerification: true,
-        existingCustomerName: serverData.customerName
+        error: "تعذر الاتصال بالخادم. يرجى التحقق من اتصال الإنترنت والمحاولة مجدداً."
       };
-    }
-
-    // Case 3: Server returned alreadyLinked
-    if (serverData && serverData.alreadyLinked) {
-      try {
-        const custSnap = await getDoc(doc(db, 'customers', serverData.customerId));
-        if (custSnap.exists()) {
-          const cData = custSnap.data() as CustomerProfile;
-          const updated = { ...cData, id: custSnap.id, phone: cleaned };
-          setCustomer(updated);
-          localStorage.setItem('drfix_customer_session', JSON.stringify(updated));
-          localStorage.setItem('drfix_customer_phone', cleaned);
-          localStorage.removeItem('drfix_customer_logged_out');
-        }
-      } catch {}
-      setIsMandatoryPhoneModalOpen(false);
-      setIsPortalOpen(true);
+    } finally {
       setLoading(false);
-      return { success: true };
-    }
-
-    // Case 4: Fallback (direct Firestore save & session activation)
-    // Runs when server created directly or when backend route was unreachable on mobile preview proxy
-    try {
-      const targetUid = customer.googleUid || customer.id || auth.currentUser?.uid;
-      const targetDocId = targetUid || cleaned;
-
-      const directProfile: CustomerProfile = {
-        ...customer,
-        id: targetDocId,
-        phone: cleaned,
-        googleUid: targetUid || customer.googleUid,
-        email: customer.email || auth.currentUser?.email || '',
-        name: customer.name || auth.currentUser?.displayName || 'عميل كريم',
-        isPendingPhone: false,
-        totalVisits: customer.totalVisits || 0,
-        totalSpent: customer.totalSpent || 0,
-        status: 'new'
-      };
-
-      // Direct write allowed by firestore.rules for authenticated owner
-      if (targetUid) {
-        try {
-          const docRef = doc(db, 'customers', targetUid);
-          await setDoc(docRef, {
-            ...directProfile,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp()
-          }, { merge: true });
-        } catch (dbErr) {
-          console.warn('Direct Firestore setDoc notice:', dbErr);
-        }
-      }
-
-      notifyAdminNewCustomerRegistration({
-        name: directProfile.name,
-        email: directProfile.email,
-        phone: cleaned,
-        source: 'google'
-      });
-
-      setCustomer(directProfile);
-      try {
-        localStorage.setItem('drfix_customer_session', JSON.stringify(directProfile));
-        localStorage.setItem('drfix_customer_phone', cleaned);
-        localStorage.removeItem('drfix_customer_logged_out');
-      } catch {}
-
-      syncCustomerCarsWithBookings(directProfile).catch(() => {});
-
-      setIsMandatoryPhoneModalOpen(false);
-      setIsPortalOpen(true);
-      setLoading(false);
-      return { success: true };
-    } catch (fallbackErr) {
-      console.error('Final fallback error:', fallbackErr);
-      // Absolute guarantee: never lock the customer out
-      const safeLocal: CustomerProfile = {
-        ...customer,
-        phone: cleaned,
-        isPendingPhone: false
-      };
-      setCustomer(safeLocal);
-      try {
-        localStorage.setItem('drfix_customer_session', JSON.stringify(safeLocal));
-        localStorage.setItem('drfix_customer_phone', cleaned);
-        localStorage.removeItem('drfix_customer_logged_out');
-      } catch {}
-
-      setIsMandatoryPhoneModalOpen(false);
-      setIsPortalOpen(true);
-      setLoading(false);
-      return { success: true };
     }
   };
 
-  const verifyPhoneOtp = async (inputCode: string): Promise<{ success: boolean; error?: string }> => {
-    if (!pendingVerification || !customer) {
-      return { success: false, error: 'لا يوجد طلب ربط معلق حالياً.' };
+  // Tawked Verify OTP Flow — Step 2: Verify Code
+  const verifyTawkedOtp = async (
+    rawCode: string
+  ): Promise<{ success: boolean; isNewAccount?: boolean; error?: string }> => {
+    if (!otpChallenge?.token) {
+      return { success: false, error: "انتهت جلسة التحقق. يرجى إعادة إرسال الرمز." };
     }
-
-    const cleanInput = inputCode.trim();
-    if (!cleanInput) {
-      return { success: false, error: 'يرجى إدخال رمز التحقق المكون من 4 أرقام.' };
+    const cleanCode = rawCode
+      .replace(/[٠-٩]/g, d => "0123456789"["٠١٢٣٤٥٦٧٨٩".indexOf(d)])
+      .replace(/[۰-۹]/g, d => "0123456789"["۰۱۲۳۴۵۶۷۸۹".indexOf(d)])
+      .replace(/\D/g, "")
+      .trim();
+    if (!cleanCode || cleanCode.length < 4) {
+      return { success: false, error: "يرجى إدخال رمز التحقق المرسل إلى جوالك." };
     }
 
     setLoading(true);
     try {
-      const res = await fetch('/api/customer-link/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+      const res = await fetch("/api/customer-auth/check", {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest"
+        },
         body: JSON.stringify({
-          customerId: pendingVerification.customerId,
-          phone: pendingVerification.phone,
-          inputCode: cleanInput,
-          googleUid: customer.googleUid,
-          email: customer.email,
-          name: customer.name,
-          photoURL: customer.photoURL
+          challengeToken: otpChallenge.token,
+          code: cleanCode
         })
       });
-
-      let data: any = {};
-      try {
-        data = await res.json();
-      } catch {
-        data = {};
-      }
-
-      if (!res.ok || !data.success) {
-        setLoading(false);
-        return { success: false, error: data.error || 'رمز التحقق غير صحيح أو الطلب ملغي.' };
-      }
-
-      // Successful verification! Check if server provided updated profile
-      if (data.profile) {
-        const fullProfile: CustomerProfile = {
-          ...customer,
-          ...data.profile,
-          id: data.profile.id || pendingVerification.customerId,
-          phone: pendingVerification.phone,
-          googleUid: customer.googleUid,
-          isPendingPhone: false,
-          linkVerificationStatus: 'verified'
-        };
-
-        setCustomer(fullProfile);
-        try {
-          localStorage.setItem('drfix_customer_session', JSON.stringify(fullProfile));
-          localStorage.setItem('drfix_customer_phone', pendingVerification.phone);
-          localStorage.removeItem('drfix_customer_logged_out');
-        } catch {}
-
-        syncCustomerCarsWithBookings(fullProfile).then(synced => {
-          if (synced && synced.cars && synced.cars.length !== fullProfile.cars.length) {
-            setCustomer(synced);
-          }
-        }).catch(() => {});
-
-        setPendingVerification(null);
-        setIsMandatoryPhoneModalOpen(false);
-        setIsPortalOpen(true);
-        setLoading(false);
-        return { success: true };
-      }
-
-      // Fallback: Fetch updated customer record from Firestore
-      const targetDocRef = doc(db, 'customers', pendingVerification.customerId);
-      const snap = await getDoc(targetDocRef);
-      if (snap.exists()) {
-        const existingData = snap.data() as CustomerProfile;
-        const cleanCars = deduplicateCarsList(
-          Array.isArray(existingData.cars) ? existingData.cars : [],
-          existingData.removedCars || []
-        );
-
-        const verifiedCustomer: CustomerProfile = {
-          ...existingData,
-          id: targetDocRef.id,
-          phone: pendingVerification.phone,
-          googleUid: customer.googleUid,
-          email: customer.email || existingData.email || '',
-          photoURL: customer.photoURL || existingData.photoURL,
-          linkVerificationStatus: 'verified',
-          cars: cleanCars
-        };
-
-        setCustomer(verifiedCustomer);
-        try {
-          localStorage.setItem('drfix_customer_session', JSON.stringify(verifiedCustomer));
-          localStorage.setItem('drfix_customer_phone', pendingVerification.phone);
-          localStorage.removeItem('drfix_customer_logged_out');
-        } catch {}
-
-        syncCustomerCarsWithBookings(verifiedCustomer).then(synced => {
-          if (synced && synced.cars && synced.cars.length !== verifiedCustomer.cars.length) {
-            setCustomer(synced);
-          }
-        }).catch(() => {});
-      }
-
-      setPendingVerification(null);
-      setIsMandatoryPhoneModalOpen(false);
-      setIsPortalOpen(true);
-      setLoading(false);
-      return { success: true };
-    } catch (err: any) {
-      console.error('Verify OTP error:', err);
-      setLoading(false);
-      return { success: false, error: err.message || 'حدث خطأ أثناء التحقق من الرمز' };
-    }
-  };
-
-  const loginWithGoogle = async (): Promise<{ success: boolean; error?: string }> => {
-    setLoading(true);
-
-    try {
-      const provider = new GoogleAuthProvider();
-      provider.addScope('openid');
-      provider.addScope('https://www.googleapis.com/auth/userinfo.email');
-      provider.addScope('https://www.googleapis.com/auth/userinfo.profile');
-      provider.setCustomParameters({ prompt: 'select_account' });
-      
-      // Call popup directly without prior await to preserve user activation gesture in mobile Safari
-      const result = await signInWithPopup(auth, provider);
-      if (result?.user) {
-        return await handleGoogleUserSuccess(result.user);
-      }
-      setLoading(false);
-      return { success: false, error: 'تعذر إتمام الدخول بحساب Google. يرجى المحاولة مجدداً.' };
-    } catch (err: any) {
-      console.warn("Google Auth error:", err);
-      setLoading(false);
-
-      if (err?.code === 'auth/popup-closed-by-user' || err?.code === 'auth/cancelled-popup-request') {
-        return { success: false, error: 'تم إغلاق نافذة تسجيل الدخول بحساب Google. يمكنك النقر لإعادة المحاولة.' };
-      }
-      if (err?.code === 'auth/popup-blocked' || (err?.message && /popup/i.test(err.message))) {
-        return { 
-          success: false, 
-          error: 'قام المتصفح بحظر النافذة المنبثقة. يرجى السماح بالنوافذ المنبثقة (Pop-ups) لموقع drfix.repair في إعدادات Safari أو المتصفح، ثم المحاولة مجدداً.' 
-        };
-      }
-      if (err?.code === 'auth/unauthorized-domain') {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok || !data?.customer) {
         return {
           success: false,
-          error: 'النطاق الحالي غير مضاف في قائمة النطاقات المصرح بها في Firebase. يرجى التواصل مع إدارة النظام.'
-        };
-      }
-      if (err?.code === 'auth/network-request-failed') {
-        return {
-          success: false,
-          error: 'حدث انقطاع في الاتصال بالإنترنت أثناء الاتصال بـ Google. يرجى التحقق من اتصالك والمحاولة مجدداً.'
+          error: data?.message || "رمز التحقق غير صحيح أو منتهي الصلاحية."
         };
       }
 
-      return { 
-        success: false, 
-        error: err?.message || 'تعذر إتمام الدخول بحساب Google. يرجى المحاولة مجدداً.' 
-      };
-    }
-  };
-
-  // 1. Automatic Firebase Auth State Listener (onAuthStateChanged):
-  // Ensures Google-authenticated customers stay logged in seamlessly across browser restarts, tabs, and sleep
-  useEffect(() => {
-    let isMounted = true;
-    const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
-      if (!isMounted) return;
-      if (firebaseUser) {
-        // If no customer session is loaded OR if current session doesn't match the Google user ID
-        const isAlreadyMatching = customer?.googleUid === firebaseUser.uid || customer?.id === firebaseUser.uid;
-        if (!isAlreadyMatching) {
-          try {
-            await handleGoogleUserSuccess({
-              uid: firebaseUser.uid,
-              displayName: firebaseUser.displayName,
-              email: firebaseUser.email,
-              photoURL: firebaseUser.photoURL,
-              phoneNumber: firebaseUser.phoneNumber
-            });
-          } catch (err) {
-            console.warn('onAuthStateChanged customer auto-sync error:', err);
-          }
-        }
-      }
-    });
-
-    return () => {
-      isMounted = false;
-      unsub();
-    };
-  }, [customer?.id, customer?.googleUid]);
-
-  // 2. Secondary Silent Auto-Resume: If customer session in localStorage was cleared (e.g. In-App browser restart),
-  // but customer phone is verified on this device and user didn't explicitly log out, restore their profile from Firestore
-  useEffect(() => {
-    if (customer) return;
-    try {
-      const isExplicitlyLoggedOut = localStorage.getItem('drfix_customer_logged_out') === 'true';
-      if (isExplicitlyLoggedOut) return;
-
-      const savedPhone = cleanSaudiPhone(localStorage.getItem('drfix_customer_phone') || '');
-      if (savedPhone && savedPhone.length >= 9) {
-        getDoc(doc(db, 'customers', savedPhone)).then((snap) => {
-          if (snap.exists()) {
-            const data = snap.data() as CustomerProfile;
-            const cleanCars = deduplicateCarsList(Array.isArray(data.cars) ? data.cars : [], data.removedCars || []);
-            const updated = { ...data, id: snap.id, cars: cleanCars };
-            setCustomer(updated);
-            try {
-              localStorage.setItem('drfix_customer_session', JSON.stringify(updated));
-            } catch {}
-          }
-        }).catch(() => {});
-      }
-    } catch {}
-  }, [customer?.id]);
-
-  const register = async (
-    name: string, 
-    rawPhone: string, 
-    pass?: string, 
-    initialCar?: Partial<CustomerCar>
-  ): Promise<{ success: boolean; error?: string }> => {
-    const phone = cleanSaudiPhone(rawPhone);
-    if (!name.trim()) {
-      return { success: false, error: 'يرجى إدخال اسمك الكريم' };
-    }
-    if (!phone || phone.length < 10) {
-      return { success: false, error: 'يرجى إدخال رقم جوال صحيح يبدأ بـ 05' };
-    }
-
-    setLoading(true);
-    try {
-      const customerRef = doc(db, 'customers', phone);
-      const snap = await getDoc(customerRef);
-
-      // Check if user already exists
-      let alreadyExists = snap.exists();
-      if (!alreadyExists) {
-        const qPhone = query(collection(db, 'customers'), where('phone', '==', phone));
-        const qSnap = await getDocs(qPhone);
-        if (!qSnap.empty) {
-          alreadyExists = true;
-        }
+      if (data.sessionToken) {
+        sessionTokenRef.current = String(data.sessionToken);
       }
 
-      // If user is already registered, notify them clearly
-      if (alreadyExists) {
-        setLoading(false);
-        return { 
-          success: false, 
-          error: 'لديك حساب بالفعل برقم الجوال هذا. يرجى تسجيل الدخول بدلاً من ذلك.' 
-        };
-      }
-
-      const carsList: CustomerCar[] = [];
-      if (initialCar && initialCar.make && initialCar.model) {
-        carsList.push({
-          id: 'car_' + Date.now(),
-          make: initialCar.make.trim(),
-          model: initialCar.model.trim(),
-          year: initialCar.year?.trim() || new Date().getFullYear().toString(),
-          plateNumber: initialCar.plateNumber?.trim() || '',
-          color: initialCar.color?.trim() || '',
-          addedAt: new Date().toISOString()
-        });
-      }
-
-      const newProfile: CustomerProfile = {
-        id: phone,
-        name: name.trim(),
-        phone,
-        password: pass || '',
-        cars: carsList,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp()
-      };
-
-      await setDoc(customerRef, newProfile);
-      const localProfile: CustomerProfile = {
-        ...newProfile,
-        createdAt: new Date().toISOString() as any,
-        updatedAt: new Date().toISOString() as any
-      };
-      setCustomer(localProfile);
-      try {
-        localStorage.setItem('drfix_customer_session', JSON.stringify(localProfile));
-        localStorage.removeItem('drfix_customer_logged_out');
-        localStorage.setItem('drfix_customer_phone', phone);
-      } catch {}
-
-      // 1. Notify Admin on Telegram & Firestore
-      notifyAdminNewCustomerRegistration({
-        name: newProfile.name,
-        phone: newProfile.phone,
-        car: initialCar && initialCar.make && initialCar.model ? {
-          make: initialCar.make,
-          model: initialCar.model,
-          year: initialCar.year
-        } : undefined,
-        source: 'phone_register'
-      });
-
-      // 2. Auto-sync any past bookings made with this phone into customer cars
-      syncCustomerCarsWithBookings(newProfile).then(synced => {
-        if (synced && synced.cars && synced.cars.length > newProfile.cars.length) {
-          setCustomer(synced);
-        }
-      }).catch(() => {});
-
+      const cleanCars = deduplicateCarsList(
+        Array.isArray(data.customer.cars) ? data.customer.cars : [],
+        data.customer.removedCars || []
+      );
+      setCustomer({ ...data.customer, cars: cleanCars });
+      setOtpChallenge(null);
       setIsAuthOpen(false);
       setIsPortalOpen(true);
+
+      return { success: true, isNewAccount: Boolean(data.isNewAccount) };
+    } catch {
+      return {
+        success: false,
+        error: "تعذر التحقق من الرمز بسبب مشكلة في الاتصال. يرجى المحاولة مجدداً."
+      };
+    } finally {
       setLoading(false);
-      return { success: true };
-    } catch (err: any) {
-      console.error('Register error:', err);
+    }
+  };
+
+  // Tawked Verify OTP Flow — Resend Code
+  const resendTawkedOtp = async (): Promise<{ success: boolean; cooldownSeconds?: number; error?: string }> => {
+    if (!otpChallenge?.token) {
+      return { success: false, error: "انتهت جلسة التحقق. يرجى إدخال بياناتك من جديد." };
+    }
+
+    setLoading(true);
+    try {
+      const res = await fetch("/api/customer-auth/resend", {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest"
+        },
+        body: JSON.stringify({ challengeToken: otpChallenge.token })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok) {
+        return {
+          success: false,
+          error: data?.message || "تعذر إعادة إرسال رمز التحقق حالياً."
+        };
+      }
+      if (data.challengeToken) {
+        setOtpChallenge(prev => prev ? { ...prev, token: data.challengeToken } : prev);
+      }
+      return { success: true, cooldownSeconds: Number(data.cooldownSeconds || 60) };
+    } catch {
+      return { success: false, error: "تعذر الاتصال بالخادم لإعادة الإرسال." };
+    } finally {
       setLoading(false);
-      return { success: false, error: 'تعذر إنشاء الحساب. يرجى المحاولة لاحقاً.' };
     }
   };
 
   const logout = () => {
+    sessionTokenRef.current = null;
+    setOtpChallenge(null);
     setCustomer(null);
-    try {
-      localStorage.removeItem('drfix_customer_session');
-      localStorage.setItem('drfix_customer_logged_out', 'true');
-      auth.signOut().catch(() => {});
-    } catch {}
     setIsPortalOpen(false);
+    fetch("/api/customer-auth/logout", {
+      method: "POST",
+      credentials: "include",
+      headers: { "X-Requested-With": "XMLHttpRequest" }
+    }).catch(() => {});
   };
 
-  const addCar = async (car: Omit<CustomerCar, 'id' | 'addedAt'>): Promise<boolean> => {
+  const addCar = async (car: Omit<CustomerCar, "id" | "addedAt">): Promise<boolean> => {
     if (!customer?.id) return false;
     try {
       const cleanMake = cleanCarMake(car.make, car.model);
-      const cleanYear = cleanCarYear(car.year, car.model) || (car.year || '').toString().trim() || new Date().getFullYear().toString();
+      const cleanYear = cleanCarYear(car.year, car.model) || (car.year || "").toString().trim() || new Date().getFullYear().toString();
       const cleanModel = cleanCarModel(cleanMake, car.model, cleanYear);
-      const cleanPlate = (car.plateNumber || '').trim();
+      const cleanPlate = (car.plateNumber || "").trim();
 
-      const newCar: CustomerCar = {
-        ...car,
-        make: cleanMake,
-        model: cleanModel,
-        year: cleanYear,
-        plateNumber: cleanPlate,
-        id: 'car_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
-        addedAt: new Date().toISOString()
-      };
-
-      const existingCars = Array.isArray(customer.cars) ? customer.cars : [];
-      const updatedCars = deduplicateCarsList([...existingCars, newCar], customer.removedCars || []);
-
-      // Remove car signature from removedCars if it was previously deleted
-      const currentRemoved: string[] = Array.isArray(customer.removedCars) ? customer.removedCars : [];
-      const carSig = getCarSignature(newCar.make, newCar.model, newCar.plateNumber, newCar.year);
-      const updatedRemoved = currentRemoved.filter(s => s !== carSig);
-
-      const customerRef = doc(db, 'customers', customer.id);
-      await updateDoc(customerRef, {
-        cars: updatedCars,
-        removedCars: updatedRemoved,
-        updatedAt: serverTimestamp()
-      });
-
-      if (customer.phone && customer.phone !== customer.id) {
-        try {
-          const directPhoneRef = doc(db, 'customers', customer.phone);
-          const pSnap = await getDoc(directPhoneRef);
-          if (pSnap.exists()) {
-            await updateDoc(directPhoneRef, {
-              cars: updatedCars,
-              removedCars: updatedRemoved,
-              updatedAt: serverTimestamp()
-            });
+      const res = await fetch("/api/customer-auth/cars", {
+        method: "POST",
+        credentials: "include",
+        headers: getCustomerAuthHeaders(),
+        body: JSON.stringify({
+          operation: "add",
+          car: {
+            make: cleanMake,
+            model: cleanModel,
+            year: cleanYear,
+            plateNumber: cleanPlate,
+            color: (car.color || "").trim()
           }
-        } catch {}
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok || !data?.customer) {
+        return false;
       }
-
-      const updatedCustomer = {
-        ...customer,
-        cars: updatedCars,
-        removedCars: updatedRemoved
-      };
-      setCustomer(updatedCustomer);
-      try {
-        localStorage.setItem('drfix_customer_session', JSON.stringify(updatedCustomer));
-      } catch {}
+      const cleanCars = deduplicateCarsList(
+        Array.isArray(data.customer.cars) ? data.customer.cars : [],
+        data.customer.removedCars || []
+      );
+      setCustomer({ ...data.customer, cars: cleanCars });
       return true;
     } catch (err) {
-      console.error('Error adding car:', err);
+      console.error("Error adding car:", err);
       return false;
     }
   };
@@ -1519,53 +529,24 @@ export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const removeCar = async (carId: string): Promise<boolean> => {
     if (!customer?.id) return false;
     try {
-      const existingCars = Array.isArray(customer.cars) ? customer.cars : [];
-      const carToRemove = existingCars.find(c => c.id === carId);
-      const updatedCars = existingCars.filter(c => c.id !== carId);
-
-      // Record signature in removedCars so auto-sync never resurrects it
-      const currentRemoved: string[] = Array.isArray(customer.removedCars) ? customer.removedCars : [];
-      let updatedRemoved = [...currentRemoved];
-      if (carToRemove) {
-        const sig = getCarSignature(carToRemove.make, carToRemove.model, carToRemove.plateNumber, carToRemove.year);
-        if (!updatedRemoved.includes(sig)) {
-          updatedRemoved.push(sig);
-        }
-      }
-
-      const customerRef = doc(db, 'customers', customer.id);
-      await updateDoc(customerRef, {
-        cars: updatedCars,
-        removedCars: updatedRemoved,
-        updatedAt: serverTimestamp()
+      const res = await fetch("/api/customer-auth/cars", {
+        method: "POST",
+        credentials: "include",
+        headers: getCustomerAuthHeaders(),
+        body: JSON.stringify({ operation: "remove", carId })
       });
-
-      if (customer.phone && customer.phone !== customer.id) {
-        try {
-          const directPhoneRef = doc(db, 'customers', customer.phone);
-          const pSnap = await getDoc(directPhoneRef);
-          if (pSnap.exists()) {
-            await updateDoc(directPhoneRef, {
-              cars: updatedCars,
-              removedCars: updatedRemoved,
-              updatedAt: serverTimestamp()
-            });
-          }
-        } catch {}
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok || !data?.customer) {
+        return false;
       }
-
-      const updatedCustomer = {
-        ...customer,
-        cars: updatedCars,
-        removedCars: updatedRemoved
-      };
-      setCustomer(updatedCustomer);
-      try {
-        localStorage.setItem('drfix_customer_session', JSON.stringify(updatedCustomer));
-      } catch {}
+      const cleanCars = deduplicateCarsList(
+        Array.isArray(data.customer.cars) ? data.customer.cars : [],
+        data.customer.removedCars || []
+      );
+      setCustomer({ ...data.customer, cars: cleanCars });
       return true;
     } catch (err) {
-      console.error('Error removing car:', err);
+      console.error("Error removing car:", err);
       return false;
     }
   };
@@ -1573,38 +554,45 @@ export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const updateProfile = async (data: Partial<CustomerProfile>): Promise<boolean> => {
     if (!customer?.id) return false;
     try {
-      const customerRef = doc(db, 'customers', customer.id);
-      await updateDoc(customerRef, {
-        ...data,
-        updatedAt: serverTimestamp()
+      const res = await fetch("/api/customer-auth/profile", {
+        method: "POST",
+        credentials: "include",
+        headers: getCustomerAuthHeaders(),
+        body: JSON.stringify({
+          name: data.name ?? customer.name,
+          email: data.email ?? customer.email ?? "",
+          address: data.address ?? customer.address ?? ""
+        })
       });
-      setCustomer(prev => prev ? { ...prev, ...data } : null);
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.ok || !json?.customer) {
+        return false;
+      }
+      setCustomer(prev => prev ? { ...prev, ...json.customer } : json.customer);
       return true;
     } catch (err) {
-      console.error('Error updating profile:', err);
+      console.error("Error updating profile:", err);
       return false;
     }
   };
 
   const prefillBookingWithCar = (car: CustomerCar) => {
     setIsPortalOpen(false);
-    // Find booking inputs or trigger custom event
-    const event = new CustomEvent('drfix_prefill_booking', {
+    const event = new CustomEvent("drfix_prefill_booking", {
       detail: {
         carMake: car.make,
         carModel: car.model,
         carYear: car.year,
-        plateNumber: car.plateNumber || '',
-        customerName: customer?.name || '',
-        customerPhone: customer?.phone || ''
+        plateNumber: car.plateNumber || "",
+        customerName: customer?.name || "",
+        customerPhone: customer?.phone || ""
       }
     });
     window.dispatchEvent(event);
 
-    // Scroll smoothly to booking section
-    const el = document.getElementById('booking');
+    const el = document.getElementById("booking");
     if (el) {
-      el.scrollIntoView({ behavior: 'smooth' });
+      el.scrollIntoView({ behavior: "smooth" });
     }
   };
 
@@ -1616,40 +604,59 @@ export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setIsAuthOpen,
       isPortalOpen,
       setIsPortalOpen,
-      isMandatoryPhoneModalOpen,
-      setIsMandatoryPhoneModalOpen,
-      authMode,
-      setAuthMode,
-      login,
-      loginWithGoogle,
-      register,
+      startTawkedOtp,
+      verifyTawkedOtp,
+      resendTawkedOtp,
+      otpChallenge,
+      clearOtpChallenge,
+      getCustomerAuthHeaders,
       logout,
       addCar,
       removeCar,
       updateProfile,
-      prefillBookingWithCar,
-      saveMandatoryPhone,
-      verifyPhoneOtp,
-      pendingVerification,
-      cancelPhoneVerification
+      prefillBookingWithCar
     }}>
       {children}
-      {/* Customer login & work card modals hidden per owner request */}
+      <CustomerAuthModal />
+      <CustomerPortalModal />
     </CustomerContext.Provider>
   );
 };
 
 // =========================================================================
-// Modal: Customer Auth (Google Account Only)
+// Modal: Customer Auth (Name + Saudi Mobile + Tawked Verify OTP)
 // =========================================================================
 export const CustomerAuthModal: React.FC = () => {
-  const { isAuthOpen, setIsAuthOpen, loginWithGoogle, loading } = useCustomer();
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const {
+    isAuthOpen,
+    setIsAuthOpen,
+    startTawkedOtp,
+    verifyTawkedOtp,
+    resendTawkedOtp,
+    otpChallenge,
+    clearOtpChallenge,
+    loading
+  } = useCustomer();
 
-  // Prevent background scroll when auth modal is open
+  const [fullName, setFullName] = useState('');
+  const [phoneInput, setPhoneInput] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [cooldown, setCooldown] = useState(0);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
+
   useScrollLock(isAuthOpen);
 
-  // Handle escape key
+  // Countdown timer for OTP resend cooldown
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = setInterval(() => {
+      setCooldown(prev => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [cooldown]);
+
+  // Escape key close
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && isAuthOpen) {
@@ -1660,46 +667,96 @@ export const CustomerAuthModal: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isAuthOpen, setIsAuthOpen]);
 
+  // Reset transient feedback when reopening
+  useEffect(() => {
+    if (isAuthOpen) {
+      setErrorMsg(null);
+      setInfoMsg(null);
+    }
+  }, [isAuthOpen]);
+
   if (!isAuthOpen) return null;
 
-  const handleGoogleSignIn = async () => {
+  const isOtpStep = Boolean(otpChallenge?.token);
+
+  const handleStartOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
     setErrorMsg(null);
-    const res = await loginWithGoogle();
+    setInfoMsg(null);
+    const res = await startTawkedOtp(fullName, phoneInput);
     if (!res.success) {
-      setErrorMsg(res.error || 'تعذر تسجيل الدخول بحساب Google');
+      setErrorMsg(res.error || 'تعذر إرسال رمز التحقق.');
+      return;
     }
+    setOtpCode('');
+    setCooldown(res.cooldownSeconds || 60);
+    setInfoMsg('تم إرسال رمز التحقق إلى جوالك بنجاح.');
+  };
+
+  const handleVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setInfoMsg(null);
+    const res = await verifyTawkedOtp(otpCode);
+    if (!res.success) {
+      setErrorMsg(res.error || 'رمز التحقق غير صحيح.');
+      return;
+    }
+    setOtpCode('');
+  };
+
+  const handleResend = async () => {
+    if (cooldown > 0 || loading) return;
+    setErrorMsg(null);
+    setInfoMsg(null);
+    const res = await resendTawkedOtp();
+    if (!res.success) {
+      setErrorMsg(res.error || 'تعذر إعادة إرسال رمز التحقق.');
+      return;
+    }
+    setCooldown(res.cooldownSeconds || 60);
+    setInfoMsg('تم إعادة إرسال رمز تحقق جديد إلى جوالك.');
+  };
+
+  const handleChangePhone = () => {
+    clearOtpChallenge();
+    setOtpCode('');
+    setErrorMsg(null);
+    setInfoMsg(null);
   };
 
   return (
-    <div 
-      className="fixed inset-0 z-[100] flex items-center justify-center p-2.5 sm:p-4 md:p-6 bg-black/85 backdrop-blur-md overflow-y-auto overscroll-contain" 
+    <div
+      className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-4 md:p-6 bg-black/85 backdrop-blur-md overflow-y-auto overscroll-contain"
       dir="rtl"
       onClick={(e) => {
         if (e.target === e.currentTarget) setIsAuthOpen(false);
       }}
     >
-      <div className="relative w-full max-w-md bg-neutral-900 border border-white/15 rounded-2xl sm:rounded-3xl shadow-2xl flex flex-col my-auto overflow-hidden animate-fadeIn max-h-[94dvh] sm:max-h-[90vh]">
-        {/* Background decorative glow */}
+      <div className="relative w-full max-w-md bg-neutral-950 border border-white/15 rounded-2xl sm:rounded-3xl shadow-2xl flex flex-col my-auto overflow-hidden animate-fadeIn max-h-[94dvh] sm:max-h-[90vh]">
+        {/* Decorative Glow */}
         <div className="absolute top-0 right-0 w-48 h-48 bg-brand-red/15 rounded-full blur-3xl -z-10 pointer-events-none" />
-        <div className="absolute bottom-0 left-0 w-48 h-48 bg-blue-500/10 rounded-full blur-3xl -z-10 pointer-events-none" />
+        <div className="absolute bottom-0 left-0 w-44 h-44 bg-brand-red/10 rounded-full blur-3xl -z-10 pointer-events-none" />
 
-        {/* Sticky Header with Title and Close Button */}
-        <div className="px-5 py-4 border-b border-white/10 bg-black/60 backdrop-blur-md flex items-center justify-between shrink-0 z-20">
+        {/* Header */}
+        <div className="px-5 py-4 border-b border-white/10 bg-black/70 backdrop-blur-md flex items-center justify-between shrink-0 z-20">
           <div className="flex items-center gap-3">
             <div className="w-11 h-11 bg-black border border-white/15 rounded-2xl p-1.5 flex items-center justify-center shadow-lg overflow-hidden shrink-0">
               <img src="/logo-custom.png" alt="DR.FIX" className="w-full h-full object-contain" />
             </div>
             <div>
               <h3 className="text-base sm:text-lg font-display font-black text-white leading-tight">
-                بوابة عملاء دكتور فيكس
+                {isOtpStep ? 'تأكيد رمز التحقق' : 'حساب عملاء DR.FIX'}
               </h3>
               <p className="text-[11px] text-gray-400">
-                تسجيل الدخول الموحد بحساب Google
+                {isOtpStep
+                  ? 'أدخل الرمز المرسل إلى رقم جوالك للدخول'
+                  : 'دخول سريع بالاسم ورقم الجوال بدون كلمة مرور'}
               </p>
             </div>
           </div>
 
-          <button 
+          <button
             type="button"
             onClick={() => setIsAuthOpen(false)}
             className="p-2.5 text-gray-400 hover:text-white rounded-xl bg-white/5 hover:bg-white/10 transition-colors cursor-pointer shrink-0 border border-white/10"
@@ -1710,409 +767,210 @@ export const CustomerAuthModal: React.FC = () => {
           </button>
         </div>
 
-        {/* Modal Body */}
-        <div className="p-5 sm:p-6 space-y-4">
-          {/* Account Benefits List */}
-          <div className="space-y-2.5 bg-black/40 border border-white/10 rounded-2xl p-4">
-            <div className="flex items-center gap-3 text-xs text-gray-200">
-              <div className="w-7 h-7 rounded-lg bg-brand-red/20 border border-brand-red/30 flex items-center justify-center shrink-0">
-                <Car className="w-3.5 h-3.5 text-brand-red" />
-              </div>
-              <span className="font-medium">ملف وكرت موحد لجميع سياراتك بدون تكرار</span>
-            </div>
+        {/* Body */}
+        <div className="p-5 sm:p-6 space-y-4 overflow-y-auto">
+          {!isOtpStep ? (
+            <>
+              {/* Account Benefits */}
+              <div className="space-y-2.5 bg-white/[0.03] border border-white/10 rounded-2xl p-3.5">
+                <div className="flex items-center gap-3 text-xs text-gray-200">
+                  <div className="w-7 h-7 rounded-lg bg-brand-red/20 border border-brand-red/30 flex items-center justify-center shrink-0">
+                    <Car className="w-3.5 h-3.5 text-brand-red" />
+                  </div>
+                  <span className="font-medium">حفظ سياراتك وبياناتك لطلب الصيانة بضغطة واحدة</span>
+                </div>
 
-            <div className="flex items-center gap-3 text-xs text-gray-200">
-              <div className="w-7 h-7 rounded-lg bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center shrink-0">
-                <MapPin className="w-3.5 h-3.5 text-emerald-400" />
-              </div>
-              <span className="font-medium">تتبع حي ومباشر لموقع ومسار الفني الميداني</span>
-            </div>
+                <div className="flex items-center gap-3 text-xs text-gray-200">
+                  <div className="w-7 h-7 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
+                    <Wrench className="w-3.5 h-3.5 text-emerald-400" />
+                  </div>
+                  <span className="font-medium">متابعة حالة طلباتك وتقارير الفحص والصيانة</span>
+                </div>
 
-            <div className="flex items-center gap-3 text-xs text-gray-200">
-              <div className="w-7 h-7 rounded-lg bg-blue-500/20 border border-blue-500/30 flex items-center justify-center shrink-0">
-                <Shield className="w-3.5 h-3.5 text-blue-400" />
+                <div className="flex items-center gap-3 text-xs text-gray-200">
+                  <div className="w-7 h-7 rounded-lg bg-white/10 border border-white/15 flex items-center justify-center shrink-0">
+                    <FileText className="w-3.5 h-3.5 text-gray-200" />
+                  </div>
+                  <span className="font-medium">سجل كامل ومنظم لجميع زياراتك وطلباتك السابقة</span>
+                </div>
               </div>
-              <span className="font-medium">حفظ فواتير الصيانة وسجل الضمانات المعتمدة</span>
-            </div>
-          </div>
 
-          {/* Error Message Box */}
-          {errorMsg && (
-            <div className="p-3.5 rounded-2xl bg-neutral-800/95 border border-brand-red/40 text-xs flex flex-col gap-2.5 shadow-lg animate-fadeIn">
-              <div className="flex items-start gap-2.5 text-white">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-brand-red" />
-                <span className="leading-relaxed font-medium">{errorMsg}</span>
-              </div>
-              <button
-                type="button"
-                onClick={handleGoogleSignIn}
-                className="self-start text-[11px] font-bold text-white bg-brand-red hover:bg-red-700 px-3 py-1.5 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5 shadow-sm"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>إعادة المحاولة الآن</span>
-              </button>
-            </div>
-          )}
-
-          {/* Google Fast Authentication Button */}
-          <div className="pt-1">
-            <button
-              type="button"
-              onClick={handleGoogleSignIn}
-              disabled={loading}
-              className="w-full py-3.5 px-4 bg-white hover:bg-neutral-100 text-gray-900 font-bold rounded-2xl transition-all flex items-center justify-center gap-3 cursor-pointer shadow-xl disabled:opacity-60 group border border-gray-200"
-            >
-              {loading ? (
-                <span className="inline-block w-5 h-5 border-2 border-gray-400 border-t-brand-red rounded-full animate-spin" />
-              ) : (
-                <>
-                  <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24">
-                    <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-                    <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-                    <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
-                    <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
-                  </svg>
-                  <span className="text-sm font-bold text-gray-900 group-hover:text-black">
-                    المتابعة والدخول بحساب Google
-                  </span>
-                </>
+              {errorMsg && (
+                <div className="p-3.5 rounded-2xl bg-brand-red/15 border border-brand-red/40 text-xs text-white flex items-start gap-2.5 animate-fadeIn">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-brand-red" />
+                  <span className="leading-relaxed font-medium">{errorMsg}</span>
+                </div>
               )}
-            </button>
-          </div>
 
-          {typeof window !== 'undefined' && window.self !== window.top && (
-            <div className="bg-black/30 rounded-xl p-2.5 border border-white/5">
-              <p className="text-[11px] text-gray-400 text-center flex items-center justify-center gap-1.5 flex-wrap">
-                <span>إذا حظر المتصفح النافذة المنبثقة:</span>
-                <a 
-                  href={window.location.href} 
-                  target="_blank" 
-                  rel="noopener noreferrer" 
-                  className="text-brand-red underline hover:text-red-400 font-bold inline-flex items-center gap-1"
+              <form onSubmit={handleStartOtp} className="space-y-3.5">
+                <div className="space-y-1.5">
+                  <label htmlFor="drfix-auth-name" className="text-xs font-bold text-gray-300 flex items-center gap-1.5">
+                    <User className="w-3.5 h-3.5 text-brand-red" />
+                    <span>الاسم الكامل</span>
+                  </label>
+                  <input
+                    id="drfix-auth-name"
+                    type="text"
+                    required
+                    autoComplete="name"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="مثال: عبدالعزيز سندي"
+                    className="w-full min-h-[46px] bg-white/5 border border-white/15 rounded-xl px-4 py-2.5 text-sm text-white placeholder-gray-500 focus:border-brand-red focus:outline-none transition-all"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="drfix-auth-phone" className="text-xs font-bold text-gray-300 flex items-center gap-1.5">
+                    <Phone className="w-3.5 h-3.5 text-brand-red" />
+                    <span>رقم الجوال السعودي</span>
+                  </label>
+                  <input
+                    id="drfix-auth-phone"
+                    type="tel"
+                    required
+                    inputMode="tel"
+                    autoComplete="tel"
+                    dir="ltr"
+                    value={phoneInput}
+                    onChange={(e) => setPhoneInput(e.target.value)}
+                    placeholder="05XXXXXXXX"
+                    className="w-full min-h-[46px] bg-white/5 border border-white/15 rounded-xl px-4 py-2.5 text-sm text-white placeholder-gray-500 focus:border-brand-red focus:outline-none transition-all text-right font-mono tracking-wider"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full py-3.5 px-4 bg-brand-red hover:bg-red-700 text-white font-display font-black text-sm rounded-2xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-brand-red/25 disabled:opacity-60"
                 >
-                  افتح الموقع بنافذة مستقلة
-                  <ExternalLink className="w-3 h-3" />
-                </a>
+                  {loading ? (
+                    <>
+                      <span className="inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                      <span>جاري إرسال رمز التحقق...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="w-4 h-4" />
+                      <span>إرسال رمز التحقق</span>
+                    </>
+                  )}
+                </button>
+              </form>
+
+              <p className="text-[11px] text-gray-500 text-center leading-relaxed">
+                سيصلك رمز تحقق فوري عبر رسالة نصية لتأكيد رقم جوالك وإنشاء أو فتح حسابك الشخصي بأمان.
               </p>
-            </div>
-          )}
-
-          <p className="text-[11px] text-gray-500 text-center leading-relaxed pt-1">
-            يتم توحيد حسابك وسياراتك تلقائياً بحساب Google المعتمد لضمان بطاقة عميل واحدة دائمة.
-          </p>
-        </div>
-      </div>
-    </div>
-  );
-};
-
-// =========================================================================
-// Modal: Mandatory Saudi Mobile Phone Entry (إلزامي لعملاء Google الجدد أو من ليس لديهم هاتف)
-// =========================================================================
-export const MandatoryPhoneModal: React.FC = () => {
-  const { 
-    isMandatoryPhoneModalOpen, 
-    customer, 
-    saveMandatoryPhone, 
-    verifyPhoneOtp, 
-    pendingVerification, 
-    cancelPhoneVerification, 
-    logout, 
-    loading 
-  } = useCustomer();
-  const [phoneNumber, setPhoneNumber] = useState('');
-  const [otpInput, setOtpInput] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  useScrollLock(isMandatoryPhoneModalOpen);
-
-  if (!isMandatoryPhoneModalOpen || !customer) return null;
-
-  const handleSubmitPhone = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
-
-    const cleaned = cleanSaudiPhone(phoneNumber);
-    if (!cleaned || !cleaned.startsWith('05') || cleaned.length !== 10) {
-      setErrorMsg('يرجى إدخال رقم جوال سعودي صحيح يبدأ بـ 05 ومكون من 10 أرقام (مثال: 0512345678).');
-      return;
-    }
-
-    setIsSubmitting(true);
-    const res = await saveMandatoryPhone(cleaned);
-    setIsSubmitting(false);
-
-    if (!res.success && !res.requiresVerification) {
-      setErrorMsg(res.error || 'تعذر حفظ رقم الجوال. يرجى المحاولة مرة أخرى.');
-    }
-  };
-
-  const handleVerifyOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
-
-    if (!otpInput.trim()) {
-      setErrorMsg('يرجى إدخال رمز التحقق المكون من 4 أرقام.');
-      return;
-    }
-
-    setIsSubmitting(true);
-    const res = await verifyPhoneOtp(otpInput.trim());
-    setIsSubmitting(false);
-
-    if (!res.success) {
-      setErrorMsg(res.error || 'رمز التحقق غير صحيح. يرجى التأكد وإعادة المحاولة.');
-    }
-  };
-
-  const getWhatsAppVerifyLink = () => {
-    if (!pendingVerification) return '#';
-    const msg = encodeURIComponent(
-      `السلام عليكم مركز DR.FIX 👋\n` +
-      `أنا العميل: ${pendingVerification.customerName || 'عميل كريم'}\n` +
-      `📱 رقم جوالي: ${pendingVerification.phone}\n` +
-      `أرغب في اعتماد وتوثيق ربط حساب Google الخاص بي بملفي وسياراتي المسجلة لديكم.`
-    );
-    return `https://wa.me/966546870807?text=${msg}`;
-  };
-
-  return (
-    <div
-      className="fixed inset-0 z-[120] flex items-center justify-center p-3 sm:p-4 bg-black/90 backdrop-blur-md overflow-y-auto overscroll-contain"
-      dir="rtl"
-    >
-      <div className="relative w-full max-w-md bg-neutral-900 border border-white/15 rounded-2xl sm:rounded-3xl shadow-2xl flex flex-col my-auto overflow-hidden animate-fadeIn">
-        {/* Decorative ambient lights */}
-        <div className="absolute top-0 right-0 w-48 h-48 bg-brand-red/15 rounded-full blur-3xl -z-10 pointer-events-none" />
-        <div className="absolute bottom-0 left-0 w-48 h-48 bg-emerald-500/10 rounded-full blur-3xl -z-10 pointer-events-none" />
-
-        {/* Modal Header */}
-        <div className="px-5 py-4 border-b border-white/10 bg-black/60 backdrop-blur-md flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-brand-red/15 border border-brand-red/30 flex items-center justify-center shrink-0">
-              {pendingVerification ? (
-                <Shield className="w-5 h-5 text-emerald-400" />
-              ) : (
-                <Phone className="w-5 h-5 text-brand-red" />
-              )}
-            </div>
-            <div>
-              <h3 className="text-base sm:text-lg font-display font-black text-white leading-tight">
-                {pendingVerification ? 'توثيق ملكية رقم الجوال' : 'إدخال رقم الجوال'}
-              </h3>
-              <p className="text-[11px] text-gray-400">
-                {pendingVerification 
-                  ? 'تم العثور على ملف سابق • مطلوب التوثيق لحماية الحساب' 
-                  : 'خطوة إلزامية لتفعيل ملفك ومتابعة الحجز'}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* Verification View (Step 2: Existing Profile Verification) */}
-        {pendingVerification ? (
-          <form onSubmit={handleVerifyOtp} className="p-5 sm:p-6 space-y-4">
-            <div className="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-4 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
-                  <Shield className="w-4 h-4 text-amber-400 shrink-0" />
-                  تم العثور على ملفك وسياراتك وضماناتك السابقة!
-                </span>
-                <span className="font-mono text-xs text-white bg-black/50 px-2 py-0.5 rounded border border-white/10">
-                  {pendingVerification.phone}
-                </span>
-              </div>
-              <p className="text-[11px] text-gray-300 leading-relaxed">
-                مرحباً بك أستاذ <b>{pendingVerification.customerName}</b>. لحماية حسابك وضمان عدم وصول أي شخص لبياناتك، يتطلب ربط حساب Google تأكيد ملكيتك للرقم:
-              </p>
-            </div>
-
-            {/* Option 1: WhatsApp Direct Approval (Recommended) */}
-            <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-2xl p-4 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
-                  <MessageCircle className="w-4 h-4 text-emerald-400 shrink-0" />
-                  الخيار الأول (الموصى به): مراسلة الواتساب للاعتماد الفوري
-                </span>
-                <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">
-                  فوري
-                </span>
-              </div>
-              <p className="text-[11px] text-gray-400 leading-relaxed">
-                راسل إدارة المركز عبر الواتساب من رقم جوالك المسجل هذا. بمجرد إرسال الرسالة، يعتمد المدير الربط وتفتح بوابتك وسياراتك تلقائياً:
-              </p>
-              <a
-                href={getWhatsAppVerifyLink()}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full py-3 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl transition-all text-xs flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-emerald-900/30 active:scale-98"
-              >
-                <MessageCircle className="w-4 h-4" />
-                <span>مراسلة المركز عبر الواتساب للاعتماد الفوري 💬</span>
-              </a>
-            </div>
-
-            {/* Option 2: Enter Code if provided by Support */}
-            <div className="bg-black/40 border border-white/10 rounded-2xl p-4 space-y-3">
-              <div className="text-xs font-bold text-gray-300 flex items-center justify-between">
-                <span>الخيار الثاني: إدخال رمز التحقق (OTP)</span>
-                <span className="text-[10px] text-gray-500 font-normal">إن زودك به فريق الدعم</span>
-              </div>
-              <div>
-                <input
-                  type="text"
-                  maxLength={4}
-                  value={otpInput}
-                  onChange={(e) => {
-                    setOtpInput(e.target.value.replace(/\D/g, ''));
-                    if (errorMsg) setErrorMsg(null);
-                  }}
-                  placeholder="أدخل الرمز المكون من 4 أرقام"
-                  className="w-full bg-black/60 border border-white/15 focus:border-emerald-400 rounded-xl py-2.5 px-3.5 text-white placeholder-gray-500 text-center font-mono text-lg tracking-widest focus:outline-none focus:ring-1 focus:ring-emerald-400 transition-all"
-                />
-                <p className="text-[10px] text-gray-500 mt-1 text-center">
-                  الحد الأقصى: 3 محاولات خاطئة قبل تجميد الطلب مؤقتاً
+            </>
+          ) : (
+            <>
+              {/* OTP Step Header Info */}
+              <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 text-center space-y-1.5">
+                <div className="w-11 h-11 rounded-2xl bg-brand-red/15 border border-brand-red/30 flex items-center justify-center mx-auto mb-2">
+                  <Phone className="w-5 h-5 text-brand-red" />
+                </div>
+                <p className="text-xs text-gray-300">
+                  مرحباً <span className="font-bold text-white">{otpChallenge?.name}</span>، تم إرسال رمز التحقق إلى:
+                </p>
+                <p className="text-base font-mono font-black text-white tracking-widest" dir="ltr">
+                  {otpChallenge?.maskedPhone}
                 </p>
               </div>
 
-              <button
-                type="submit"
-                disabled={isSubmitting || loading || !otpInput.trim()}
-                className="w-full py-2.5 px-4 bg-white/10 hover:bg-white/20 disabled:opacity-40 text-white font-bold rounded-xl transition-all text-xs cursor-pointer flex items-center justify-center gap-1.5"
-              >
-                {isSubmitting ? (
-                  <>
-                    <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                    <span>جاري التحقق...</span>
-                  </>
-                ) : (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>تأكيد الرمز وربط الحساب</span>
-                  </>
-                )}
-              </button>
-            </div>
+              {infoMsg && !errorMsg && (
+                <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-xs text-emerald-300 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{infoMsg}</span>
+                </div>
+              )}
 
-            {/* Live Waiting Beacon */}
-            <div className="p-3 bg-black/30 border border-white/5 rounded-xl flex items-center justify-center gap-2 text-[11px] text-gray-400">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-              <span>بانتظار اعتماد الإدارة المباشر (سيفتح حسابك تلقائياً فور الاعتماد)</span>
-            </div>
+              {errorMsg && (
+                <div className="p-3.5 rounded-2xl bg-brand-red/15 border border-brand-red/40 text-xs text-white flex items-start gap-2.5 animate-fadeIn">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-brand-red" />
+                  <span className="leading-relaxed font-medium">{errorMsg}</span>
+                </div>
+              )}
 
-            {errorMsg && (
-              <div className="p-3 bg-red-500/15 border border-red-500/30 rounded-xl text-red-300 text-xs flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span className="leading-relaxed">{errorMsg}</span>
+              <form onSubmit={handleVerifyOtp} className="space-y-4">
+                <div className="space-y-1.5">
+                  <label htmlFor="drfix-auth-otp" className="text-xs font-bold text-gray-300 block text-center">
+                    أدخل رمز التحقق (OTP)
+                  </label>
+                  <input
+                    id="drfix-auth-otp"
+                    type="text"
+                    required
+                    autoFocus
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={8}
+                    dir="ltr"
+                    value={otpCode}
+                    onChange={(e) => {
+                      const ascii = e.target.value
+                        .replace(/[٠-٩]/g, d => '0123456789'['٠١٢٣٤٥٦٧٨٩'.indexOf(d)])
+                        .replace(/[۰-۹]/g, d => '0123456789'['۰۱۲۳۴۵۶۷۸۹'.indexOf(d)])
+                        .replace(/\D/g, '');
+                      setOtpCode(ascii);
+                    }}
+                    placeholder="••••••"
+                    className="w-full min-h-[54px] bg-white/5 border border-white/20 rounded-2xl px-4 py-3 text-2xl font-mono font-black text-white placeholder-gray-600 focus:border-brand-red focus:outline-none transition-all text-center tracking-[0.45em]"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={loading || otpCode.length < 4}
+                  className="w-full py-3.5 px-4 bg-brand-red hover:bg-red-700 text-white font-display font-black text-sm rounded-2xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-brand-red/25 disabled:opacity-50"
+                >
+                  {loading ? (
+                    <>
+                      <span className="inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                      <span>جاري التحقق والدخول...</span>
+                    </>
+                  ) : (
+                    <>
+                      <UserCheck className="w-4 h-4" />
+                      <span>تأكيد والدخول لحسابي</span>
+                    </>
+                  )}
+                </button>
+              </form>
+
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10 text-xs">
+                <button
+                  type="button"
+                  onClick={handleResend}
+                  disabled={cooldown > 0 || loading}
+                  className="text-gray-300 hover:text-white disabled:text-gray-500 font-bold transition-colors cursor-pointer disabled:cursor-not-allowed"
+                >
+                  {cooldown > 0 ? `إعادة الإرسال بعد ${cooldown} ثانية` : 'إعادة إرسال الرمز'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleChangePhone}
+                  disabled={loading}
+                  className="text-brand-red hover:text-red-400 font-bold transition-colors cursor-pointer"
+                >
+                  تعديل رقم الجوال
+                </button>
               </div>
-            )}
-
-            <div className="flex items-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={cancelPhoneVerification}
-                className="flex-1 py-2.5 px-3 bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white text-xs font-semibold rounded-xl transition-all border border-white/5 cursor-pointer text-center"
-              >
-                الرجوع وإدخال رقم آخر
-              </button>
-              <button
-                type="button"
-                onClick={logout}
-                className="flex-1 py-2.5 px-3 bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white text-xs font-semibold rounded-xl transition-all border border-white/5 cursor-pointer text-center"
-              >
-                تسجيل الخروج
-              </button>
-            </div>
-          </form>
-        ) : (
-          /* Phone Input View (Step 1) */
-          <form onSubmit={handleSubmitPhone} className="p-5 sm:p-6 space-y-4">
-            <div className="bg-white/5 border border-white/10 rounded-2xl p-3.5 space-y-1.5">
-              <div className="flex items-center gap-2 text-xs font-bold text-gray-200">
-                <Shield className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span>مرحباً بك {customer.name || 'عزيزنا العميل'}!</span>
-              </div>
-              <p className="text-[11px] text-gray-400 leading-relaxed">
-                لحماية حسابك وربط بطاقتك وسياراتك وضماناتك وسجلات الصيانة الخاصة بك برقم اتصالك، يرجى إدخال رقم جوالك السعودي لمتابعة الاستخدام.
-              </p>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-gray-300 mb-1.5 text-right">
-                رقم الجوال السعودي <span className="text-brand-red">*</span>
-              </label>
-              <div className="relative">
-                <input
-                  type="tel"
-                  dir="ltr"
-                  value={phoneNumber}
-                  onChange={(e) => {
-                    setPhoneNumber(e.target.value);
-                    if (errorMsg) setErrorMsg(null);
-                  }}
-                  placeholder="05XXXXXXXX"
-                  autoFocus
-                  className="w-full bg-black/60 border border-white/15 focus:border-brand-red rounded-xl py-3 px-3.5 text-white placeholder-gray-500 text-left font-mono tracking-wider focus:outline-none focus:ring-1 focus:ring-brand-red transition-all"
-                />
-                <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-gray-400 pointer-events-none select-none font-sans">
-                  🇸🇦 +966
-                </span>
-              </div>
-              <p className="text-[10px] text-gray-500 mt-1 text-right">
-                إذا كان لديك حجز أو ملف سابق لدى المركز، سيتم ربطه بحسابك وتوثيقه تلقائياً
-              </p>
-            </div>
-
-            {errorMsg && (
-              <div className="p-3 bg-red-500/15 border border-red-500/30 rounded-xl text-red-300 text-xs flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span className="leading-relaxed">{errorMsg}</span>
-              </div>
-            )}
-
-            <div className="pt-2 space-y-2.5">
-              <button
-                type="submit"
-                disabled={isSubmitting || loading}
-                className="w-full py-3.5 px-4 bg-brand-red hover:bg-red-700 disabled:opacity-50 text-white font-bold rounded-xl transition-all shadow-lg shadow-brand-red/25 cursor-pointer flex items-center justify-center gap-2 text-sm"
-              >
-                {isSubmitting ? (
-                  <>
-                    <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                    <span>جاري فحص وتوثيق رقم الجوال...</span>
-                  </>
-                ) : (
-                  <>
-                    <Check className="w-4 h-4" />
-                    <span>تأكيد وحفظ رقم الجوال</span>
-                  </>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={logout}
-                className="w-full py-2.5 px-4 bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white text-xs font-semibold rounded-xl transition-all border border-white/5 cursor-pointer flex items-center justify-center gap-1.5"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>تسجيل الخروج أو استخدام حساب Google آخر</span>
-              </button>
-            </div>
-          </form>
-        )}
+            </>
+          )}
+        </div>
       </div>
     </div>
   );
 };
 
 // =========================================================================
-// Modal: Fazaa Customer Portal (بوابة العميل - فزعة لصيانة السيارات)
+// Modal: Customer Portal (بوابة عملاء DR.FIX)
 // =========================================================================
 export const CustomerPortalModal: React.FC = () => {
   const { 
     customer, isPortalOpen, setIsPortalOpen, logout, addCar, removeCar, 
-    updateProfile, prefillBookingWithCar 
+    updateProfile, prefillBookingWithCar, getCustomerAuthHeaders
   } = useCustomer();
 
   // Prevent background scroll when portal modal is open
@@ -2201,18 +1059,6 @@ export const CustomerPortalModal: React.FC = () => {
     if (!isPortalOpen || !customer) return;
     setLoadingBookings(true);
 
-    const cleaned = customer.phone ? cleanSaudiPhone(customer.phone) : '';
-    const phoneVariants = Array.from(new Set([
-      customer.phone,
-      cleaned,
-      cleaned && cleaned.length >= 9 ? `0${cleaned.slice(-9)}` : '',
-      cleaned && cleaned.length >= 9 ? `+966${cleaned.slice(-9)}` : '',
-      cleaned && cleaned.length >= 9 ? `966${cleaned.slice(-9)}` : '',
-      customer.phone?.replace(/\+/g, ''),
-      customer.phone?.replace(/\s+/g, '')
-    ].filter(Boolean))) as string[];
-
-    const unsubscribers: (() => void)[] = [];
     const resultMap = new Map<string, MaintenanceRecord>();
 
     const updateAndSort = () => {
@@ -2220,23 +1066,14 @@ export const CustomerPortalModal: React.FC = () => {
       const sorted = sortBookingsNewestFirst(list);
       setMyBookings(sorted);
       setLoadingBookings(false);
-
-      if (customer) {
-        syncCustomerCarsWithBookings(customer).then(updated => {
-          if (updated && updated.cars && updated.cars.length !== (customer.cars || []).length) {
-            // Updated in context via snapshot
-          }
-        }).catch(() => {});
-      }
     };
 
     const fetchMyBookings = async () => {
       try {
-        const qParams = new URLSearchParams();
-        if (customer.googleUid) qParams.set('googleUid', customer.googleUid);
-        if (customer.phone) qParams.set('phone', customer.phone);
-
-        const res = await fetch(`/api/customer/my-bookings?${qParams.toString()}`);
+        const res = await fetch('/api/customer/my-bookings', {
+          credentials: 'include',
+          headers: getCustomerAuthHeaders()
+        });
         const data = await res.json();
         if (data.success && Array.isArray(data.bookings)) {
           data.bookings.forEach((b: any) => resultMap.set(b.id, b));
@@ -2251,14 +1088,9 @@ export const CustomerPortalModal: React.FC = () => {
 
     fetchMyBookings();
     const pollInterval = setInterval(fetchMyBookings, 30000);
-    unsubscribers.push(() => clearInterval(pollInterval));
-
-    if (false) {
-      setLoadingBookings(false);
-    }
 
     return () => {
-      unsubscribers.forEach(u => u());
+      clearInterval(pollInterval);
     };
   }, [isPortalOpen, customer?.phone, customer?.id]);
 
@@ -2530,7 +1362,7 @@ export const CustomerPortalModal: React.FC = () => {
           label: 'اكتملت الصيانة بنجاح',
           badgeText: 'تم الإنجاز بنجاح 🏁',
           badgeClass: 'bg-emerald-500/20 border-emerald-500/40 text-emerald-400',
-          desc: 'تم الانتهاء من كافة أعمال الصيانة بنجاح. نتمنى لك قيادة آمنة ويسري ضمان DR.FIX المعتمد.',
+          desc: 'تم الانتهاء من كافة أعمال الصيانة بنجاح. نتمنى لك قيادة آمنة ومريحة.',
           pulseColor: 'bg-emerald-400',
           isLive: false
         };
@@ -3404,7 +2236,7 @@ export const CustomerPortalModal: React.FC = () => {
                           </span>
                         </div>
                         <p className="text-[11px] text-gray-300 mt-1 leading-relaxed">
-                          {isDone ? 'اكتملت الصيانة بنجاح وتم توثيق تقرير الفحص والضمان الذهبي.' :
+                          {isDone ? 'اكتملت الصيانة بنجاح وتم توثيق تفاصيل الطلب في سجل حسابك.' :
                            isOnWay ? 'الفني في الطريق الآن لموقعك في جدة! يرجى إبقاء الهاتف متاحاً.' :
                            isInProg ? 'يقوم الفني الآن بأعمال الفحص والصيانة الميدانية.' :
                            isAccepted ? 'تم قبول طلبك واعتماد موعد الصيانة من إدارة العمليات.' :
@@ -3443,16 +2275,25 @@ export const CustomerPortalModal: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="text-xs font-bold text-gray-300 block mb-1">رقم الجوال</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-bold text-gray-300">رقم الجوال</label>
+                    {!customer.googleUid && (
+                      <span className="text-[10px] text-emerald-400 font-bold flex items-center gap-1">
+                        <CheckCircle2 className="w-3 h-3" />
+                        <span>موثق برمز التحقق</span>
+                      </span>
+                    )}
+                  </div>
                   <input
                     type="tel"
                     value={editPhone}
+                    readOnly={!customer.googleUid}
                     onChange={e => setEditPhone(e.target.value)}
                     placeholder="05XXXXXXXX"
                     dir="ltr"
-                    className="w-full bg-black/50 border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white outline-none focus:border-[#F52B35] text-right font-mono"
+                    className="w-full bg-black/50 border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white outline-none focus:border-[#F52B35] text-right font-mono read-only:opacity-75"
                   />
-                  <span className="text-[10px] text-gray-400 mt-1 block">يُستخدم لتأكيد مواعيد الصيانة وربط كروت الصيانة</span>
+                  <span className="text-[10px] text-gray-400 mt-1 block">رقم الجوال المرتبط بحسابك وسياراتك وسجل صياناتك</span>
                 </div>
 
                 <div>
@@ -3816,8 +2657,8 @@ export const CustomerNavButton: React.FC<{ isMobile?: boolean; onAction?: () => 
           </span>
         </div>
         <span className="text-[10px] text-brand-red font-bold flex items-center gap-0.5 group-hover:underline shrink-0">
-          <FileText className="w-3 h-3" />
-          <span>{isEn ? "Card" : "كرت الصيانة"}</span>
+          <UserCheck className="w-3 h-3" />
+          <span>{isEn ? "My Account" : "حسابي"}</span>
         </span>
       </button>
     );

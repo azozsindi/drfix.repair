@@ -102,7 +102,7 @@ import {
 } from './components/CustomerAccountSystem';
 import { BookingTimeSlotPicker } from './components/BookingTimeSlotPicker';
 import { BookingCtaSection } from './components/BookingCtaSection';
-import { ElfsightReviews } from './components/ElfsightReviews';
+import { GoogleMapsReviews } from './components/GoogleMapsReviews';
 import { generateTechnicianAssignmentWhatsAppUrl } from './lib/whatsappUtils';
 import { 
   MaintenanceRecord,
@@ -632,7 +632,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   showContact: true,
   showStats: true,
   showPartners: true,
-  enableCustomerAccounts: false,
+  enableCustomerAccounts: true,
   showPrivacyPolicy: true,
   showTermsOfService: true,
   copyrightText: "© 2026 جميع الحقوق محفوظة لدى DRFIX",
@@ -1113,6 +1113,8 @@ const Navbar = ({
 
             <div className="h-4 w-px bg-white/15 mx-0.5 shrink-0" />
 
+            <CustomerNavButton />
+
             <LanguageToggle />
 
             <div className="flex items-center gap-1.5 shrink-0">
@@ -1193,7 +1195,11 @@ const Navbar = ({
                   </button>
                 ))}
 
-                <div className="grid grid-cols-2 gap-3 pt-2">
+                <div className="pt-1">
+                  <CustomerNavButton isMobile onAction={() => setIsOpen(false)} />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 pt-1">
                   <a 
                     href={`tel:${settings.phone || '0546870807'}`} 
                     onClick={() => setIsOpen(false)}
@@ -1241,7 +1247,8 @@ const Navbar = ({
 const MobileQuickBar = ({ settings }: { settings: AppSettings }) => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
+  const { customer, setIsAuthOpen, setIsPortalOpen } = useCustomer();
   const [hasActiveModal, setHasActiveModal] = useState(false);
 
   useEffect(() => {
@@ -1266,12 +1273,20 @@ const MobileQuickBar = ({ settings }: { settings: AppSettings }) => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const handleAccountClick = () => {
+    if (customer) {
+      setIsPortalOpen(true);
+    } else {
+      setIsAuthOpen(true);
+    }
+  };
+
   const whatsappNumber = (settings.whatsapp || '966546870807').replace(/\+/g, '').replace(/[^0-9]/g, '');
   const phoneNumber = settings.phone || '0546870807';
 
   return (
-    <div className="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-brand-black/95 backdrop-blur-xl border-t border-white/10 px-3 py-2 pb-safe shadow-[0_-10px_30px_rgba(0,0,0,0.8)]">
-      <div className="grid grid-cols-3 gap-2 max-w-md mx-auto items-center">
+    <div className="md:hidden fixed bottom-0 left-0 right-0 z-50 bg-brand-black/95 backdrop-blur-xl border-t border-white/10 px-2.5 py-2 pb-safe shadow-[0_-10px_30px_rgba(0,0,0,0.8)]">
+      <div className="grid grid-cols-4 gap-1.5 max-w-md mx-auto items-center">
         {/* Book Button */}
         <button
           onClick={handleBookClick}
@@ -1279,6 +1294,22 @@ const MobileQuickBar = ({ settings }: { settings: AppSettings }) => {
         >
           <Car className="w-5 h-5 mb-0.5" />
           <span className="text-[10px] whitespace-nowrap font-display font-black">{t.nav.bookNow}</span>
+        </button>
+
+        {/* Customer Account / Login Button */}
+        <button
+          onClick={handleAccountClick}
+          className={cn(
+            "flex flex-col items-center justify-center py-1.5 px-1 rounded-xl border transition-all active:scale-95 cursor-pointer relative",
+            customer
+              ? "bg-brand-red/15 border-brand-red/40 text-white"
+              : "bg-white/5 border-white/10 text-white hover:bg-white/10"
+          )}
+        >
+          <User className="w-5 h-5 mb-0.5 text-brand-red" />
+          <span className="text-[10px] whitespace-nowrap font-bold">
+            {customer ? (lang === 'ar' ? 'حسابي' : 'Account') : (lang === 'ar' ? 'دخول' : 'Sign In')}
+          </span>
         </button>
 
         {/* WhatsApp Button */}
@@ -1290,7 +1321,7 @@ const MobileQuickBar = ({ settings }: { settings: AppSettings }) => {
           className="flex flex-col items-center justify-center py-1.5 px-1 rounded-xl bg-white/5 border border-white/10 text-white hover:bg-brand-red transition-all active:scale-95 group"
         >
           <MessageCircle className="w-5 h-5 mb-0.5 text-brand-red" />
-          <span className="text-[10px] whitespace-nowrap font-bold">واتساب</span>
+          <span className="text-[10px] whitespace-nowrap font-bold">{lang === 'ar' ? 'واتساب' : 'WhatsApp'}</span>
         </a>
 
         {/* Call Button */}
@@ -1299,7 +1330,7 @@ const MobileQuickBar = ({ settings }: { settings: AppSettings }) => {
           className="flex flex-col items-center justify-center py-1.5 px-1 rounded-xl bg-white/5 border border-white/10 text-white hover:bg-brand-red transition-all active:scale-95"
         >
           <Phone className="w-5 h-5 mb-0.5 text-brand-red" />
-          <span className="text-[10px] whitespace-nowrap font-bold">اتصال</span>
+          <span className="text-[10px] whitespace-nowrap font-bold">{lang === 'ar' ? 'اتصال' : 'Call'}</span>
         </a>
       </div>
     </div>
@@ -2015,28 +2046,10 @@ const BookingForm = ({
   const [isImmediateBooking, setIsImmediateBooking] = useState<boolean>(false);
   
   const { t, lang } = useLanguage();
-  const { customer, loginWithGoogle, logout, setIsAuthOpen } = useCustomer();
-  const [isGoogleSigningIn, setIsGoogleSigningIn] = useState(false);
-  const [googleAuthError, setGoogleAuthError] = useState<string | null>(null);
+  const { customer, setIsAuthOpen, setIsPortalOpen, addCar } = useCustomer();
   const { register, handleSubmit, reset, setValue, formState: { errors } } = useForm<BookingFormData>();
 
-  const isGoogleUser = Boolean(customer && (customer.googleUid || customer.email));
-
-  const handleGoogleSignIn = async () => {
-    setIsGoogleSigningIn(true);
-    setGoogleAuthError(null);
-    try {
-      const res = await loginWithGoogle();
-      if (!res.success) {
-        setGoogleAuthError(res.error || (lang === 'ar' ? 'تعذر تسجيل الدخول عبر Google. يرجى المحاولة مجدداً.' : 'Google sign-in failed. Please try again.'));
-      }
-    } catch (err: any) {
-      console.error('Google Sign-In Error:', err);
-      setGoogleAuthError(err?.message || (lang === 'ar' ? 'حدث خطأ أثناء الاتصال بحساب Google.' : 'Error connecting to Google.'));
-    } finally {
-      setIsGoogleSigningIn(false);
-    }
-  };
+  const notifiedBookingIdsRef = React.useRef<Set<string>>(new Set());
 
   React.useEffect(() => {
     if (customer) {
@@ -2358,42 +2371,60 @@ const BookingForm = ({
       }
 
       await addDoc(collection(db, 'maintenance'), bookingDocData);
-      
+
+      // Save newly booked car to logged-in customer's account in background (non-blocking)
+      if (customer?.id && normalizedMake) {
+        addCar({
+          make: normalizedMake,
+          model: normalizedModel || data.carModel.trim(),
+          year: normalizedYear,
+          plateNumber: normalizedPlate
+        }).catch(() => {});
+      }
+
       setConfirmedBookingId(uniqueBookingId);
 
-      // 2. Trigger Server-side Telegram Notification & Webhook (fast, with keepalive so redirect never drops it)
+      // 2. Trigger Server-side Telegram Notification & Activepieces Webhook (strictly once per bookingId after Firestore save)
       let serverNotified = false;
-      try {
-        const notifyController = new AbortController();
-        const notifyTimeout = setTimeout(() => notifyController.abort(), 2500);
-        const notifyRes = await fetch('/api/notify-booking', {
-          method: 'POST',
-          keepalive: true,
-          signal: notifyController.signal,
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            bookingId: uniqueBookingId,
-            customerPhone: cleanPhone,
-            customerName: resolvedCustomerName,
-            carModel: `${data.carMake.trim()} ${data.carModel.trim()} (${data.carYear.trim()})`,
-            serviceType: serviceTitle,
-            notes: data.description.trim(),
-            location: locationName || 'جدة',
-            coordinates: coords,
-            serviceDate: selectedServiceDate,
-            serviceTimeSlot: selectedTimeSlot,
-            isImmediate: isImmediateBooking
-          })
-        });
-        clearTimeout(notifyTimeout);
-        if (notifyRes.ok) {
-          const resJson = await notifyRes.json();
-          if (resJson && resJson.ok && resJson.result && resJson.result.ok) {
-            serverNotified = true;
+      if (!notifiedBookingIdsRef.current.has(uniqueBookingId)) {
+        notifiedBookingIdsRef.current.add(uniqueBookingId);
+        try {
+          const notifyController = new AbortController();
+          const notifyTimeout = setTimeout(() => notifyController.abort(), 3500);
+          const notifyRes = await fetch('/api/notify-booking', {
+            method: 'POST',
+            keepalive: true,
+            signal: notifyController.signal,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              bookingId: uniqueBookingId,
+              customerPhone: cleanPhone,
+              customerName: resolvedCustomerName,
+              carMake: bookingDocData.carMake,
+              carModelShort: bookingDocData.carModel,
+              carYear: bookingDocData.carYear,
+              carModel: `${data.carMake.trim()} ${data.carModel.trim()} (${data.carYear.trim()})`,
+              serviceType: serviceTitle,
+              notes: data.description.trim(),
+              location: locationName || 'جدة',
+              coordinates: coords,
+              serviceDate: selectedServiceDate,
+              serviceTimeSlot: selectedTimeSlot,
+              isImmediate: isImmediateBooking,
+              status: bookingDocData.status,
+              requestDate: new Date().toISOString()
+            })
+          });
+          clearTimeout(notifyTimeout);
+          if (notifyRes.ok) {
+            const resJson = await notifyRes.json();
+            if (resJson && resJson.ok && resJson.result && resJson.result.ok) {
+              serverNotified = true;
+            }
           }
+        } catch (notifyErr) {
+          console.warn('API notification error (will fallback to direct if configured):', notifyErr);
         }
-      } catch (notifyErr) {
-        console.warn('API notification error (will fallback to direct if configured):', notifyErr);
       }
 
       // Fallback Direct Telegram only if server-side notification was not delivered
@@ -2558,6 +2589,68 @@ const BookingForm = ({
           )}
 
           <form onSubmit={handleSubmit(onSubmit)} className="space-y-6 md:space-y-8 animate-fadeIn">
+            {/* Customer Account Quick-Pick Bar or Optional OTP Sign-In */}
+            {customer ? (
+              <div className="p-3.5 sm:p-4 rounded-2xl bg-white/[0.04] border border-brand-red/30 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-white">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span>{lang === 'ar' ? `مرحباً ${customer.name} — بياناتك جاهزة تلقائياً` : `Welcome ${customer.name} — profile prefilled`}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsPortalOpen(true)}
+                    className="text-xs font-bold text-brand-red hover:text-red-400 transition-colors cursor-pointer"
+                  >
+                    {lang === 'ar' ? 'فتح حسابي وسياراتي' : 'My Account & Cars'}
+                  </button>
+                </div>
+
+                {Array.isArray(customer.cars) && customer.cars.length > 0 && (
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] text-gray-400 block">
+                      {lang === 'ar' ? 'اختر إحدى سياراتك المحفوظة للتعبئة السريعة:' : 'Tap a saved vehicle to autofill:'}
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {customer.cars.map((car) => (
+                        <button
+                          key={car.id}
+                          type="button"
+                          onClick={() => {
+                            setValue('carMake', car.make);
+                            setValue('carModel', car.model);
+                            setValue('carYear', car.year);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/60 hover:bg-brand-red/20 border border-white/15 hover:border-brand-red/50 text-xs text-white font-bold transition-all cursor-pointer"
+                        >
+                          <Car className="w-3.5 h-3.5 text-brand-red shrink-0" />
+                          <span>{car.make} {car.model} {car.year}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="p-3 sm:p-3.5 rounded-2xl bg-white/[0.03] border border-white/10 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs text-gray-300">
+                  <User className="w-4 h-4 text-brand-red shrink-0" />
+                  <span>
+                    {lang === 'ar'
+                      ? 'تقدر تحجز مباشرة، أو تسجل دخول برقم جوالك لحفظ سياراتك ومتابعة طلباتك'
+                      : 'Book as guest or sign in with your mobile to save your cars & history'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsAuthOpen(true)}
+                  className="px-3 py-1.5 rounded-xl bg-brand-red/15 hover:bg-brand-red border border-brand-red/40 text-white text-xs font-bold transition-all cursor-pointer shrink-0"
+                >
+                  {lang === 'ar' ? 'تسجيل دخول برمز التحقق' : 'Sign In with OTP'}
+                </button>
+              </div>
+            )}
+
             <div className="grid sm:grid-cols-2 md:grid-cols-3 gap-3.5 sm:gap-4 md:gap-6">
               <div className="space-y-2">
                 <label className="text-xs md:text-sm font-display font-bold text-gray-400 uppercase tracking-wider">{t.booking.carMake}</label>
@@ -3937,7 +4030,7 @@ function MainContent() {
               {(settings.showGallery !== false) && <Gallery settings={settings} />}
               <Process />
               <BookingCtaSection lang={lang} whatsapp={settings.whatsapp} />
-              {(settings.showTestimonials !== false) && <ElfsightReviews settings={settings} lang={lang} />}
+              {(settings.showTestimonials !== false) && <GoogleMapsReviews settings={settings} lang={lang} isAdmin={isAdminLoggedIn} />}
               <FAQ />
             </>
           } />

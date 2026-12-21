@@ -125,6 +125,261 @@ function isMasterAdminMatch(username: string, password: string): boolean {
 // In-Memory Rate Limiters
 const staffLoginAttempts = new Map<string, { attempts: number; lockedUntil: number }>();
 const trackAttempts = new Map<string, { count: number; resetAt: number }>();
+const customerOtpPhoneCooldown = new Map<string, number>();
+const customerOtpIpWindow = new Map<string, { count: number; resetAt: number }>();
+const customerOtpVerifyAttempts = new Map<string, { count: number; resetAt: number }>();
+
+// =========================================================================
+// CUSTOMER OTP SESSION & TAWKED VERIFY HELPERS
+// =========================================================================
+const CUSTOMER_COOKIE_NAME = 'drfix_cust_sess';
+const CUSTOMER_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const OTP_CHALLENGE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const OTP_RESEND_COOLDOWN_SEC = 60;
+const EPHEMERAL_CUSTOMER_SECRET = crypto.randomBytes(32).toString('hex');
+
+function getCustomerSessionSecret(): string {
+  const configured = (process.env.CUSTOMER_SESSION_SECRET || process.env.ACCOUNTING_SESSION_SECRET || '').trim();
+  return configured.length >= 16 ? configured : EPHEMERAL_CUSTOMER_SECRET;
+}
+
+function signCustomerToken(payload: Record<string, any>): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getCustomerSessionSecret())
+    .update(encoded)
+    .digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function verifyCustomerToken<T = Record<string, any>>(token?: string | null): T | null {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, providedSig] = parts;
+  if (!encoded || !providedSig) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', getCustomerSessionSecret())
+    .update(encoded)
+    .digest('base64url');
+
+  const a = Buffer.from(providedSig, 'utf8');
+  const b = Buffer.from(expectedSig, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (typeof parsed.exp === 'number' && Date.now() > parsed.exp) {
+      return null;
+    }
+    return parsed as T;
+  } catch {
+    return null;
+  }
+}
+
+function parseCookies(cookieHeader?: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  cookieHeader.split(';').forEach((part) => {
+    const idx = part.indexOf('=');
+    if (idx > 0) {
+      const key = part.slice(0, idx).trim();
+      const val = part.slice(idx + 1).trim();
+      if (key) out[key] = decodeURIComponent(val);
+    }
+  });
+  return out;
+}
+
+function setCustomerSessionCookie(req: Request, res: Response, token: string) {
+  const isHttps =
+    req.headers['x-forwarded-proto'] === 'https' ||
+    Boolean((req.socket as any)?.encrypted) ||
+    process.env.NODE_ENV === 'production';
+  const maxAgeSec = Math.floor(CUSTOMER_SESSION_TTL_MS / 1000);
+  const parts = [
+    `${CUSTOMER_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    `Max-Age=${maxAgeSec}`,
+    'HttpOnly'
+  ];
+  if (isHttps) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearCustomerSessionCookie(req: Request, res: Response) {
+  const isHttps =
+    req.headers['x-forwarded-proto'] === 'https' ||
+    Boolean((req.socket as any)?.encrypted) ||
+    process.env.NODE_ENV === 'production';
+  const parts = [
+    `${CUSTOMER_COOKIE_NAME}=`,
+    'Path=/',
+    'Max-Age=0',
+    'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+    'HttpOnly'
+  ];
+  if (isHttps) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+interface VerifiedCustomerSession {
+  typ: 'cust_sess';
+  cid: string;
+  phone: string;
+  name: string;
+  exp: number;
+}
+
+function getAuthenticatedCustomerSession(req: Request): VerifiedCustomerSession | null {
+  // 1. Prefer HttpOnly cookie
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieToken = cookies[CUSTOMER_COOKIE_NAME];
+  if (cookieToken) {
+    const verified = verifyCustomerToken<VerifiedCustomerSession>(cookieToken);
+    if (verified && verified.typ === 'cust_sess' && verified.cid && verified.phone) {
+      return verified;
+    }
+  }
+  // 2. Fallback to Authorization: Bearer <token> (for iframe environments blocking 3P cookies)
+  const authHeader = String(req.headers.authorization || '').trim();
+  if (authHeader.startsWith('Bearer ')) {
+    const bearer = authHeader.slice(7).trim();
+    const verified = verifyCustomerToken<VerifiedCustomerSession>(bearer);
+    if (verified && verified.typ === 'cust_sess' && verified.cid && verified.phone) {
+      return verified;
+    }
+  }
+  return null;
+}
+
+function isValidCustomerCsrf(req: Request): boolean {
+  // Accept explicit custom header set by our frontend fetch wrapper
+  const xrw = String(req.headers['x-requested-with'] || '').trim().toLowerCase();
+  if (xrw === 'xmlhttprequest') return true;
+  // Also accept Authorization Bearer (not automatically sent cross-site)
+  const authHeader = String(req.headers.authorization || '').trim();
+  if (authHeader.startsWith('Bearer ')) return true;
+  // Verify Origin matches Host / X-Forwarded-Host
+  const origin = String(req.headers.origin || '').trim();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').trim();
+  if (origin && host) {
+    try {
+      const originHost = new URL(origin).host;
+      if (originHost === host) return true;
+    } catch {}
+  }
+  return !origin;
+}
+
+function normalizeOtpDigits(raw: any): string {
+  return String(raw || '')
+    .replace(/[٠-٩]/g, d => '0123456789'['٠١٢٣٤٥٦٧٨٩'.indexOf(d)])
+    .replace(/[۰-۹]/g, d => '0123456789'['۰۱۲۳۴۵۶۷۸۹'.indexOf(d)])
+    .replace(/\D/g, '')
+    .trim();
+}
+
+function toE164SaudiPhone(localDigits: string): string {
+  if (localDigits.startsWith('05') && localDigits.length === 10) {
+    return `+966${localDigits.slice(1)}`;
+  }
+  return localDigits;
+}
+
+function maskSaudiPhone(localDigits: string): string {
+  if (localDigits.length === 10) {
+    return `${localDigits.slice(0, 4)}***${localDigits.slice(-3)}`;
+  }
+  return localDigits;
+}
+
+function getSaudiPhoneVariants(localDigits: string): string[] {
+  const clean = unifySaudiPhone(localDigits);
+  const variants = new Set<string>();
+  if (clean) variants.add(clean);
+  if (clean.startsWith('05') && clean.length === 10) {
+    const nine = clean.slice(1);
+    variants.add(nine);
+    variants.add(`966${nine}`);
+    variants.add(`+966${nine}`);
+    variants.add(`00966${nine}`);
+  }
+  return Array.from(variants);
+}
+
+function sanitizeCustomerForClient(docId: string, data: Record<string, any>) {
+  const { password, linkVerificationCode, ...safe } = data || {};
+  return {
+    ...safe,
+    id: docId,
+    name: String(safe.name || 'عميل كريم'),
+    phone: String(safe.phone || docId),
+    email: String(safe.email || ''),
+    address: String(safe.address || ''),
+    cars: Array.isArray(safe.cars) ? safe.cars : [],
+    removedCars: Array.isArray(safe.removedCars) ? safe.removedCars : [],
+    authProvider: safe.authProvider || 'tawked_otp'
+  };
+}
+
+function buildCarSignature(make?: string, model?: string, plate?: string, year?: string): string {
+  const norm = (t?: string) =>
+    String(t || '')
+      .toLowerCase()
+      .trim()
+      .replace(/[أإآ]/g, 'ا')
+      .replace(/ة/g, 'ه')
+      .replace(/ى/g, 'ي')
+      .replace(/\s+/g, ' ');
+  return `${norm(make)}|${norm(model)}|${norm(year)}|${String(plate || '').replace(/\s+/g, '')}`;
+}
+
+async function callTawkedVerifyApi(
+  endpointPath: string,
+  body?: Record<string, any>,
+  extraHeaders?: Record<string, string>
+): Promise<{ ok: boolean; status: number; data: any }> {
+  const apiKey = (process.env.TAWKED_API_KEY || '').trim();
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
+  try {
+    const res = await fetch(`https://tawked.com${endpointPath}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...(extraHeaders || {})
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: controller.signal
+    });
+    const text = await res.text();
+    let data: any = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      data = { raw: text };
+    }
+    return { ok: res.ok, status: res.status, data };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 // Quota Limit Detection & In-Memory Fallbacks (Ensures zero-downtime when Firestore daily free quota is exceeded)
 function isFirestoreQuotaError(err: any): boolean {
@@ -141,9 +396,24 @@ function isFirestoreQuotaError(err: any): boolean {
   );
 }
 
+function parseTimestampMs(val: any): number {
+  if (!val) return 0;
+  if (typeof val === 'number') return val;
+  if (typeof val === 'string') {
+    const t = Date.parse(val);
+    return Number.isFinite(t) ? t : 0;
+  }
+  if (typeof val.toMillis === 'function') {
+    try { return val.toMillis(); } catch { return 0; }
+  }
+  if (typeof val.seconds === 'number') {
+    return val.seconds * 1000;
+  }
+  return 0;
+}
+
 let memoryStaffCache: any[] = [];
 let memoryCustomersCache: any[] = [];
-let memoryBookingsCache: any[] = [];
 
 // Helper functions
 function maskName(name?: string): string {
@@ -207,7 +477,7 @@ async function sendTelegramAlert(text: string) {
 
 // =========================================================================
 // MAIN PORTAL ROUTER
-// Consolidates staff-auth, booking-track, portal-operations, and customer-link
+// Consolidates staff-auth, booking-track, customer-auth (Tawked OTP), and portal-operations
 // =========================================================================
 export default async function portalHandler(req: Request, res: Response) {
   const origin = req.headers.origin;
@@ -217,8 +487,8 @@ export default async function portalHandler(req: Request, res: Response) {
   } else {
     res.setHeader('Access-Control-Allow-Origin', '*');
   }
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Admin-Role, X-Admin-Name, X-Admin-Id');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Admin-Role, X-Admin-Name, X-Admin-Id');
 
   if (req.method === 'OPTIONS') {
     return res.status(200).end();
@@ -229,6 +499,614 @@ export default async function portalHandler(req: Request, res: Response) {
   const parsedUrl = new URL(fullUrl, 'https://drfix.local');
   const pathname = parsedUrl.pathname;
   const actionParam = parsedUrl.searchParams.get('action') || (req.query?.action as string) || '';
+
+  // =========================================================================
+  // SECTION 0: TAWKED VERIFY OTP CUSTOMER AUTH & ACCOUNT API (/api/customer-auth/*)
+  // =========================================================================
+  const isCustomerAuthRoute =
+    pathname.includes('/customer-auth') || actionParam === 'customer-auth';
+
+  if (isCustomerAuthRoute) {
+    const subAction = (
+      parsedUrl.searchParams.get('sub') ||
+      (req.query?.sub as string) ||
+      pathname.replace(/^.*\/customer-auth\/?/, '').split('/')[0] ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+
+    // -----------------------------------------------------------------------
+    // 0.1 POST /api/customer-auth/start — Send OTP via Tawked Verify
+    // -----------------------------------------------------------------------
+    if (subAction === 'start' && req.method === 'POST') {
+      const apiKey = (process.env.TAWKED_API_KEY || '').trim();
+      if (!apiKey) {
+        return res.status(503).json({
+          ok: false,
+          error: 'Service Unavailable',
+          message: 'خدمة إرسال رموز التحقق غير مفعّلة حالياً على الخادم. يرجى إضافة مفتاح TAWKED_API_KEY في إعدادات البيئة.'
+        });
+      }
+
+      const rawName = String(req.body?.name || '').trim().replace(/\s+/g, ' ');
+      const rawPhone = String(req.body?.phone || '').trim();
+      const digits = unifySaudiPhone(rawPhone);
+
+      if (!rawName || rawName.length < 2 || rawName.length > 80) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Validation Error',
+          message: 'يرجى إدخال اسمك الكامل (حرفين على الأقل).'
+        });
+      }
+
+      if (!digits || !digits.startsWith('05') || digits.length !== 10) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Validation Error',
+          message: 'يرجى إدخال رقم جوال سعودي صحيح يبدأ بـ 05 ومكون من 10 أرقام.'
+        });
+      }
+
+      const now = Date.now();
+      // Per-IP rate limit (max 8 OTP starts per 15 minutes) to protect Tawked wallet
+      const ipEntry = customerOtpIpWindow.get(clientIp);
+      if (ipEntry && ipEntry.resetAt > now) {
+        if (ipEntry.count >= 8) {
+          return res.status(429).json({
+            ok: false,
+            error: 'Too Many Requests',
+            message: 'تم إرسال عدة طلبات تحقق مؤخراً. يرجى الانتظار بضع دقائق والمحاولة مجدداً.'
+          });
+        }
+      } else {
+        customerOtpIpWindow.set(clientIp, { count: 0, resetAt: now + 15 * 60 * 1000 });
+      }
+
+      // Per-phone 60-second cooldown to prevent accidental double SMS charges
+      const cooldownUntil = customerOtpPhoneCooldown.get(digits) || 0;
+      if (cooldownUntil > now) {
+        const retryAfter = Math.ceil((cooldownUntil - now) / 1000);
+        return res.status(429).json({
+          ok: false,
+          error: 'Cooldown Active',
+          retryAfter,
+          message: `تم إرسال رمز التحقق مؤخراً. يمكنك طلب رمز جديد بعد ${retryAfter} ثانية.`
+        });
+      }
+
+      try {
+        const payload: Record<string, any> = {
+          to: toE164SaudiPhone(digits),
+          lang: 'ar'
+        };
+        const configuredChannel = (process.env.TAWKED_VERIFY_CHANNEL || '').trim();
+        if (configuredChannel) {
+          payload.channel = configuredChannel;
+        }
+
+        const tawkedRes = await callTawkedVerifyApi('/v1/verify/start', payload, {
+          'Idempotency-Key': `drfix-otp-${crypto.randomUUID()}`
+        });
+
+        const verificationId = tawkedRes.data?.id || tawkedRes.data?.data?.id;
+        if (!tawkedRes.ok || !verificationId) {
+          console.error('[Tawked Verify Start Error]:', tawkedRes.status, tawkedRes.data);
+          const apiErrMsg =
+            tawkedRes.status === 401 || tawkedRes.status === 403
+              ? 'مفتاح Tawked غير صالح أو لا يملك صلاحية التحقق.'
+              : tawkedRes.status === 402
+              ? 'رصيد محفظة رسائل التحقق غير كافٍ حالياً.'
+              : tawkedRes.status === 429
+              ? 'تم تجاوز حد إرسال رسائل التحقق لهذا الرقم مؤقتاً. يرجى المحاولة بعد قليل.'
+              : 'تعذر إرسال رمز التحقق حالياً. يرجى التأكد من الرقم والمحاولة مجدداً.';
+          return res.status(tawkedRes.status === 429 ? 429 : 502).json({
+            ok: false,
+            error: 'Tawked Start Failed',
+            message: apiErrMsg
+          });
+        }
+
+        // Update cooldown & IP counter ONLY after Tawked accepted the OTP send
+        customerOtpPhoneCooldown.set(digits, now + OTP_RESEND_COOLDOWN_SEC * 1000);
+        const curIp = customerOtpIpWindow.get(clientIp);
+        if (curIp) curIp.count += 1;
+
+        const expiresAt = now + OTP_CHALLENGE_TTL_MS;
+        const challengeToken = signCustomerToken({
+          typ: 'otp_challenge',
+          vid: String(verificationId),
+          phone: digits,
+          name: rawName,
+          exp: expiresAt
+        });
+
+        return res.status(200).json({
+          ok: true,
+          challengeToken,
+          maskedPhone: maskSaudiPhone(digits),
+          cooldownSeconds: OTP_RESEND_COOLDOWN_SEC,
+          expiresAt: tawkedRes.data?.expires_at || new Date(expiresAt).toISOString()
+        });
+      } catch (err: any) {
+        console.error('[Customer OTP Start Exception]:', err?.message || err);
+        return res.status(502).json({
+          ok: false,
+          error: 'Upstream Timeout',
+          message: 'تعذر الاتصال بخدمة إرسال رمز التحقق حالياً. يرجى المحاولة بعد لحظات.'
+        });
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // 0.2 POST /api/customer-auth/resend — Resend OTP via Tawked Verify
+    // -----------------------------------------------------------------------
+    if (subAction === 'resend' && req.method === 'POST') {
+      const apiKey = (process.env.TAWKED_API_KEY || '').trim();
+      if (!apiKey) {
+        return res.status(503).json({
+          ok: false,
+          error: 'Service Unavailable',
+          message: 'خدمة رموز التحقق غير مفعّلة حالياً.'
+        });
+      }
+
+      const challenge = verifyCustomerToken<{
+        typ: string;
+        vid: string;
+        phone: string;
+        name: string;
+        exp: number;
+      }>(req.body?.challengeToken);
+
+      if (!challenge || challenge.typ !== 'otp_challenge' || !challenge.vid || !challenge.phone) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Invalid Challenge',
+          message: 'انتهت صلاحية جلسة التحقق. يرجى إدخال رقم الجوال وإعادة الطلب.'
+        });
+      }
+
+      const now = Date.now();
+      const cooldownUntil = customerOtpPhoneCooldown.get(challenge.phone) || 0;
+      if (cooldownUntil > now) {
+        const retryAfter = Math.ceil((cooldownUntil - now) / 1000);
+        return res.status(429).json({
+          ok: false,
+          error: 'Cooldown Active',
+          retryAfter,
+          message: `يرجى الانتظار ${retryAfter} ثانية قبل إعادة إرسال الرمز.`
+        });
+      }
+
+      try {
+        let verificationId = challenge.vid;
+        let tawkedRes = await callTawkedVerifyApi(
+          `/v1/verify/${encodeURIComponent(challenge.vid)}/resend`,
+          undefined,
+          { 'Idempotency-Key': `drfix-resend-${crypto.randomUUID()}` }
+        );
+
+        // If the previous verification expired or cannot be resent, transparently start a fresh verification
+        if (!tawkedRes.ok && [400, 404, 409, 410, 422].includes(tawkedRes.status)) {
+          const payload: Record<string, any> = {
+            to: toE164SaudiPhone(challenge.phone),
+            lang: 'ar'
+          };
+          const configuredChannel = (process.env.TAWKED_VERIFY_CHANNEL || '').trim();
+          if (configuredChannel) payload.channel = configuredChannel;
+
+          tawkedRes = await callTawkedVerifyApi('/v1/verify/start', payload, {
+            'Idempotency-Key': `drfix-restart-${crypto.randomUUID()}`
+          });
+          if (tawkedRes.ok && (tawkedRes.data?.id || tawkedRes.data?.data?.id)) {
+            verificationId = String(tawkedRes.data?.id || tawkedRes.data?.data?.id);
+          }
+        }
+
+        if (!tawkedRes.ok) {
+          console.error('[Tawked Verify Resend Error]:', tawkedRes.status, tawkedRes.data);
+          return res.status(tawkedRes.status === 429 ? 429 : 502).json({
+            ok: false,
+            error: 'Tawked Resend Failed',
+            message: 'تعذر إعادة إرسال رمز التحقق حالياً. يرجى المحاولة بعد قليل.'
+          });
+        }
+
+        customerOtpPhoneCooldown.set(challenge.phone, now + OTP_RESEND_COOLDOWN_SEC * 1000);
+        const expiresAt = now + OTP_CHALLENGE_TTL_MS;
+        const freshChallengeToken = signCustomerToken({
+          typ: 'otp_challenge',
+          vid: verificationId,
+          phone: challenge.phone,
+          name: challenge.name,
+          exp: expiresAt
+        });
+
+        return res.status(200).json({
+          ok: true,
+          challengeToken: freshChallengeToken,
+          cooldownSeconds: OTP_RESEND_COOLDOWN_SEC,
+          expiresAt: new Date(expiresAt).toISOString()
+        });
+      } catch (err: any) {
+        console.error('[Customer OTP Resend Exception]:', err?.message || err);
+        return res.status(502).json({
+          ok: false,
+          error: 'Upstream Timeout',
+          message: 'حدث خطأ أثناء إعادة إرسال الرمز. يرجى المحاولة مجدداً.'
+        });
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // 0.3 POST /api/customer-auth/check — Verify OTP & Issue Signed Customer Session
+    // -----------------------------------------------------------------------
+    if (subAction === 'check' && req.method === 'POST') {
+      const apiKey = (process.env.TAWKED_API_KEY || '').trim();
+      if (!apiKey) {
+        return res.status(503).json({
+          ok: false,
+          error: 'Service Unavailable',
+          message: 'خدمة التحقق غير مفعّلة حالياً.'
+        });
+      }
+
+      const challenge = verifyCustomerToken<{
+        typ: string;
+        vid: string;
+        phone: string;
+        name: string;
+        exp: number;
+      }>(req.body?.challengeToken);
+
+      if (!challenge || challenge.typ !== 'otp_challenge' || !challenge.vid || !challenge.phone) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Invalid Challenge',
+          message: 'انتهت صلاحية رمز التحقق. يرجى طلب رمز جديد.'
+        });
+      }
+
+      const cleanCode = normalizeOtpDigits(req.body?.code);
+      if (!cleanCode || cleanCode.length < 4 || cleanCode.length > 8) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Validation Error',
+          message: 'يرجى إدخال رمز التحقق المرسل إلى جوالك بشكل صحيح.'
+        });
+      }
+
+      // Limit wrong code brute-force attempts per verification ID (max 5 attempts)
+      const now = Date.now();
+      const attemptEntry = customerOtpVerifyAttempts.get(challenge.vid);
+      if (attemptEntry && attemptEntry.resetAt > now && attemptEntry.count >= 5) {
+        return res.status(429).json({
+          ok: false,
+          error: 'Too Many Attempts',
+          message: 'تم استنفاد محاولات التحقق لهذا الرمز. يرجى طلب رمز تحقق جديد.'
+        });
+      }
+
+      try {
+        const checkRes = await callTawkedVerifyApi('/v1/verify/check', {
+          id: challenge.vid,
+          code: cleanCode
+        });
+
+        const payloadData = checkRes.data?.data || checkRes.data || {};
+        const isVerified =
+          checkRes.ok &&
+          (payloadData.verified === true ||
+            payloadData.valid === true ||
+            payloadData.status === 'verified' ||
+            payloadData.status === 'approved');
+
+        if (!isVerified) {
+          const prev = customerOtpVerifyAttempts.get(challenge.vid);
+          customerOtpVerifyAttempts.set(challenge.vid, {
+            count: (prev && prev.resetAt > now ? prev.count : 0) + 1,
+            resetAt: now + OTP_CHALLENGE_TTL_MS
+          });
+          return res.status(401).json({
+            ok: false,
+            error: 'Invalid OTP',
+            message: 'رمز التحقق غير صحيح أو منتهي الصلاحية. يرجى التأكد والمحاولة مجدداً.'
+          });
+        }
+
+        customerOtpVerifyAttempts.delete(challenge.vid);
+        customerOtpPhoneCooldown.delete(challenge.phone);
+
+        // OTP verified by Tawked! Load or create customer account in Firestore via authenticated worker
+        const db = await getDb();
+        const digits = challenge.phone;
+        let customerDocId = digits;
+        let existingData: Record<string, any> | null = null;
+
+        const directRef = doc(db, 'customers', digits);
+        const directSnap = await getDoc(directRef);
+        if (directSnap.exists()) {
+          existingData = directSnap.data() as Record<string, any>;
+          customerDocId = directSnap.id;
+        } else {
+          const qPhone = query(collection(db, 'customers'), where('phone', '==', digits), limit(1));
+          const qSnap = await getDocs(qPhone);
+          if (!qSnap.empty) {
+            existingData = qSnap.docs[0].data() as Record<string, any>;
+            customerDocId = qSnap.docs[0].id;
+          }
+        }
+
+        // Keep ONLY cars explicitly added by the customer (never auto-import legacy maintenance cars)
+        const existingCars: any[] = Array.isArray(existingData?.cars)
+          ? existingData!.cars.filter((c: any) => c && !String(c.id || '').startsWith('car_booking_'))
+          : [];
+        const totalVisits = existingData ? Number(existingData.totalVisits || 0) : 0;
+
+        const nowIso = new Date().toISOString();
+        let finalProfile: Record<string, any>;
+
+        if (existingData) {
+          const updatedFields: Record<string, any> = {
+            name: challenge.name || existingData.name || 'عميل كريم',
+            phone: digits,
+            customerPhone: digits,
+            cars: existingCars,
+            totalVisits,
+            authProvider: 'tawked_otp',
+            phoneVerified: true,
+            lastLoginAt: nowIso,
+            updatedAt: serverTimestamp()
+          };
+          await updateDoc(doc(db, 'customers', customerDocId), updatedFields);
+          finalProfile = { ...existingData, ...updatedFields, updatedAt: nowIso };
+        } else {
+          finalProfile = {
+            id: digits,
+            name: challenge.name,
+            phone: digits,
+            customerPhone: digits,
+            email: '',
+            address: '',
+            status: 'regular',
+            cars: [],
+            removedCars: [],
+            totalSpent: 0,
+            totalVisits: 0,
+            authProvider: 'tawked_otp',
+            phoneVerified: true,
+            createdAt: nowIso,
+            lastLoginAt: nowIso,
+            updatedAt: nowIso
+          };
+          await setDoc(doc(db, 'customers', digits), finalProfile);
+          customerDocId = digits;
+
+          // Notify admin in background about the newly verified customer account
+          sendTelegramAlert(
+            `👤 <b>تسجيل عميل جديد عبر رمز التحقق (Tawked OTP)</b>\n` +
+            `━━━━━━━━━━━━━━━━━━\n` +
+            `الاسم: <b>${escapeTelegramHtml(finalProfile.name)}</b>\n` +
+            `الجوال: <code>${digits}</code>\n` +
+            `━━━━━━━━━━━━━━━━━━`
+          ).catch(() => {});
+        }
+
+        const sessionToken = signCustomerToken({
+          typ: 'cust_sess',
+          cid: customerDocId,
+          phone: digits,
+          name: finalProfile.name,
+          exp: Date.now() + CUSTOMER_SESSION_TTL_MS
+        });
+        setCustomerSessionCookie(req, res, sessionToken);
+
+        return res.status(200).json({
+          ok: true,
+          isNewAccount: !existingData,
+          sessionToken,
+          customer: sanitizeCustomerForClient(customerDocId, finalProfile)
+        });
+      } catch (err: any) {
+        console.error('[Customer OTP Check Error]:', err?.message || err);
+        return res.status(500).json({
+          ok: false,
+          error: 'Server Error',
+          message: 'حدث خطأ أثناء التحقق من الرمز. يرجى المحاولة مرة أخرى.'
+        });
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // 0.4 GET /api/customer-auth/me — Restore Authenticated Customer Session
+    // -----------------------------------------------------------------------
+    if (subAction === 'me' && req.method === 'GET') {
+      const sess = getAuthenticatedCustomerSession(req);
+      if (!sess) {
+        return res.status(200).json({ ok: true, authenticated: false, customer: null });
+      }
+      try {
+        const db = await getDb();
+        const snap = await getDoc(doc(db, 'customers', sess.cid));
+        if (!snap.exists()) {
+          clearCustomerSessionCookie(req, res);
+          return res.status(200).json({ ok: true, authenticated: false, customer: null });
+        }
+        const data = snap.data() as Record<string, any>;
+        // Clean any legacy auto-imported car_booking_* entries that may have been pulled from old maintenance records
+        if (Array.isArray(data.cars) && data.cars.some((c: any) => String(c?.id || '').startsWith('car_booking_'))) {
+          const cleanedCars = data.cars.filter((c: any) => c && !String(c.id || '').startsWith('car_booking_'));
+          data.cars = cleanedCars;
+          updateDoc(doc(db, 'customers', snap.id), {
+            cars: cleanedCars,
+            totalVisits: 0,
+            updatedAt: serverTimestamp()
+          }).catch(() => {});
+        }
+        return res.status(200).json({
+          ok: true,
+          authenticated: true,
+          customer: sanitizeCustomerForClient(snap.id, data)
+        });
+      } catch (err: any) {
+        console.error('[Customer Auth Me Error]:', err?.message || err);
+        return res.status(500).json({ ok: false, error: 'Server Error', message: 'تعذر تحميل بيانات الحساب.' });
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // 0.5 POST /api/customer-auth/profile — Update Authenticated Customer Profile
+    // -----------------------------------------------------------------------
+    if (subAction === 'profile' && req.method === 'POST') {
+      if (!isValidCustomerCsrf(req)) {
+        return res.status(403).json({ ok: false, error: 'Forbidden', message: 'طلب غير مصرح به.' });
+      }
+      const sess = getAuthenticatedCustomerSession(req);
+      if (!sess) {
+        return res.status(401).json({ ok: false, error: 'Unauthorized', message: 'يرجى تسجيل الدخول أولاً.' });
+      }
+
+      const name = String(req.body?.name || '').trim().replace(/\s+/g, ' ');
+      const email = String(req.body?.email || '').trim().slice(0, 120);
+      const address = String(req.body?.address || '').trim().slice(0, 200);
+
+      if (!name || name.length < 2 || name.length > 80) {
+        return res.status(400).json({ ok: false, error: 'Validation Error', message: 'يرجى إدخال اسم صحيح.' });
+      }
+
+      try {
+        const db = await getDb();
+        const customerRef = doc(db, 'customers', sess.cid);
+        const snap = await getDoc(customerRef);
+        if (!snap.exists()) {
+          return res.status(404).json({ ok: false, error: 'Not Found', message: 'ملف العميل غير موجود.' });
+        }
+
+        const updates: Record<string, any> = {
+          name,
+          email,
+          address,
+          updatedAt: serverTimestamp()
+        };
+        await updateDoc(customerRef, updates);
+
+        const merged = { ...(snap.data() as Record<string, any>), name, email, address };
+        return res.status(200).json({
+          ok: true,
+          customer: sanitizeCustomerForClient(sess.cid, merged)
+        });
+      } catch (err: any) {
+        console.error('[Customer Update Profile Error]:', err?.message || err);
+        return res.status(500).json({ ok: false, error: 'Server Error', message: 'تعذر تحديث البيانات حالياً.' });
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // 0.6 POST /api/customer-auth/cars — Add or Remove Saved Cars
+    // -----------------------------------------------------------------------
+    if (subAction === 'cars' && req.method === 'POST') {
+      if (!isValidCustomerCsrf(req)) {
+        return res.status(403).json({ ok: false, error: 'Forbidden', message: 'طلب غير مصرح به.' });
+      }
+      const sess = getAuthenticatedCustomerSession(req);
+      if (!sess) {
+        return res.status(401).json({ ok: false, error: 'Unauthorized', message: 'يرجى تسجيل الدخول أولاً.' });
+      }
+
+      const operation = String(req.body?.operation || '').trim().toLowerCase();
+      if (operation !== 'add' && operation !== 'remove') {
+        return res.status(400).json({ ok: false, error: 'Validation Error', message: 'عملية غير صالحة.' });
+      }
+
+      try {
+        const db = await getDb();
+        const customerRef = doc(db, 'customers', sess.cid);
+        const snap = await getDoc(customerRef);
+        if (!snap.exists()) {
+          return res.status(404).json({ ok: false, error: 'Not Found', message: 'ملف العميل غير موجود.' });
+        }
+
+        const data = snap.data() as Record<string, any>;
+        const existingCars: any[] = Array.isArray(data.cars) ? [...data.cars] : [];
+        let removedCars: string[] = Array.isArray(data.removedCars) ? [...data.removedCars] : [];
+        let updatedCars = existingCars;
+
+        if (operation === 'add') {
+          const car = req.body?.car || {};
+          const make = String(car.make || '').trim().slice(0, 60);
+          const model = String(car.model || '').trim().slice(0, 60);
+          const year = String(car.year || new Date().getFullYear()).trim().slice(0, 10);
+          const plateNumber = String(car.plateNumber || '').trim().slice(0, 30);
+          const color = String(car.color || '').trim().slice(0, 30);
+
+          if (!make || !model) {
+            return res.status(400).json({ ok: false, error: 'Validation Error', message: 'يرجى إدخال الشركة المصنعة والموديل.' });
+          }
+
+          const newSig = buildCarSignature(make, model, plateNumber, year);
+          removedCars = removedCars.filter((s) => s !== newSig);
+
+          const alreadyExists = existingCars.some(
+            (c) => buildCarSignature(c.make, c.model, c.plateNumber, c.year) === newSig
+          );
+          if (!alreadyExists) {
+            updatedCars = [
+              ...existingCars,
+              {
+                id: `car_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+                make,
+                model,
+                year,
+                plateNumber,
+                color,
+                addedAt: new Date().toISOString()
+              }
+            ];
+          }
+        } else {
+          const carId = String(req.body?.carId || '').trim();
+          if (!carId) {
+            return res.status(400).json({ ok: false, error: 'Validation Error', message: 'معرّف السيارة مطلوب.' });
+          }
+          const targetCar = existingCars.find((c) => c.id === carId);
+          updatedCars = existingCars.filter((c) => c.id !== carId);
+          if (targetCar) {
+            const sig = buildCarSignature(targetCar.make, targetCar.model, targetCar.plateNumber, targetCar.year);
+            if (!removedCars.includes(sig)) {
+              removedCars.push(sig);
+            }
+          }
+        }
+
+        await updateDoc(customerRef, {
+          cars: updatedCars,
+          removedCars,
+          updatedAt: serverTimestamp()
+        });
+
+        const merged = { ...data, cars: updatedCars, removedCars };
+        return res.status(200).json({
+          ok: true,
+          customer: sanitizeCustomerForClient(sess.cid, merged)
+        });
+      } catch (err: any) {
+        console.error('[Customer Cars CRUD Error]:', err?.message || err);
+        return res.status(500).json({ ok: false, error: 'Server Error', message: 'تعذر تحديث قائمة السيارات حالياً.' });
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // 0.7 POST /api/customer-auth/logout — Clear Customer Session Cookie
+    // -----------------------------------------------------------------------
+    if (subAction === 'logout' && req.method === 'POST') {
+      clearCustomerSessionCookie(req, res);
+      return res.status(200).json({ ok: true });
+    }
+
+    return res.status(404).json({ ok: false, error: 'Not Found', message: 'مسار غير معروف.' });
+  }
 
   // =========================================================================
   // SECTION 1: PUBLIC BOOKING TRACKING (/api/booking/track)
@@ -321,181 +1199,41 @@ export default async function portalHandler(req: Request, res: Response) {
   }
 
   // =========================================================================
-  // SECTION 1.5: CUSTOMER PHONE LOGIN / AUTO-ONBOARDING (/api/customer/login)
-  // =========================================================================
-  if ((pathname.includes('/customer/login') || pathname.includes('/customer/phone-login') || actionParam === 'customer-login') && req.method === 'POST') {
-    const { phone: rawPhone, password: pass } = req.body || {};
-    const rawClean = String(rawPhone || '').trim();
-    if (!rawClean) {
-      return res.status(400).json({ error: 'Validation Error', message: 'رقم الجوال مطلوب' });
-    }
-
-    // Convert Arabic digits
-    const converted = rawClean
-      .replace(/[٠-٩]/g, d => '0123456789'['٠١٢٣٤٥٦٧٨٩'.indexOf(d)])
-      .replace(/[۰-۹]/g, d => '0123456789'['۰۱۲۳۴۵۶۷۸۹'.indexOf(d)]);
-    let digits = converted.replace(/\D/g, '');
-    if (digits.startsWith('009665')) {
-      digits = '0' + digits.substring(5);
-    } else if (digits.startsWith('9665') && digits.length >= 12) {
-      digits = '0' + digits.substring(3);
-    } else if (digits.startsWith('5') && digits.length === 9) {
-      digits = '0' + digits;
-    }
-
-    if (digits.length < 10) {
-      return res.status(400).json({ error: 'Validation Error', message: 'يرجى إدخال رقم جوال صحيح (مثال: 05xxxxxxxx)' });
-    }
-
-    try {
-      const db = await getDb();
-      let customerDocId = digits;
-      let customerData: any = null;
-
-      // 1. Direct document check by normalized phone ID
-      const directRef = doc(db, 'customers', digits);
-      const directSnap = await getDoc(directRef);
-      if (directSnap.exists()) {
-        customerData = directSnap.data();
-        customerDocId = directSnap.id;
-      } else {
-        // 2. Query by phone field
-        const qCust = query(collection(db, 'customers'), where('phone', '==', digits), limit(1));
-        const custSnap = await getDocs(qCust);
-        if (!custSnap.empty) {
-          customerData = custSnap.docs[0].data();
-          customerDocId = custSnap.docs[0].id;
-        }
-      }
-
-      // 3. If customer profile exists, check password if one was set
-      if (customerData) {
-        if (customerData.password && pass && String(customerData.password).trim() !== String(pass).trim()) {
-          return res.status(401).json({ error: 'Auth Failed', message: 'كلمة المرور غير صحيحة.' });
-        }
-
-        // Update lastLoginAt
-        updateDoc(doc(db, 'customers', customerDocId), {
-          lastLoginAt: new Date().toISOString()
-        }).catch(() => {});
-
-        return res.status(200).json({
-          success: true,
-          customer: {
-            ...customerData,
-            id: customerDocId,
-            phone: customerData.phone || digits
-          }
-        });
-      }
-
-      // 4. Customer profile does not exist in 'customers' collection yet:
-      // Search 'maintenance' collection to see if admin added bookings for this phone number!
-      const qMaint = query(collection(db, 'maintenance'), where('customerPhone', '==', digits), limit(20));
-      const maintSnap = await getDocs(qMaint);
-
-      let detectedName = 'عميل كريم';
-      const extractedCars: any[] = [];
-
-      if (!maintSnap.empty) {
-        maintSnap.forEach(d => {
-          const mData = d.data() as Record<string, any>;
-          if (mData.customerName && detectedName === 'عميل كريم') {
-            detectedName = String(mData.customerName).trim();
-          }
-          if (mData.vehicleType || mData.carModel) {
-            extractedCars.push({
-              id: `car_booking_${d.id}`,
-              make: mData.vehicleType || 'سيارة',
-              model: mData.carModel || '',
-              year: mData.carYear || new Date().getFullYear().toString(),
-              plateNumber: mData.carPlate || mData.plateNumber || '',
-              addedAt: new Date().toISOString()
-            });
-          }
-        });
-      }
-
-      // 5. Create new customer profile automatically so the page opens seamlessly!
-      const newProfile = {
-        id: digits,
-        name: detectedName,
-        phone: digits,
-        customerPhone: digits,
-        email: '',
-        status: 'regular',
-        cars: extractedCars,
-        totalSpent: 0,
-        totalVisits: maintSnap.size,
-        createdAt: new Date().toISOString(),
-        lastLoginAt: new Date().toISOString()
-      };
-
-      await setDoc(doc(db, 'customers', digits), newProfile);
-
-      return res.status(200).json({
-        success: true,
-        customer: newProfile,
-        isNewProfile: true
-      });
-    } catch (err: any) {
-      console.error('[Customer Phone Login Error]:', err);
-      return res.status(500).json({ error: 'Server Error', message: 'حدث خطأ في الخادم أثناء تسجيل الدخول' });
-    }
-  }
-
-  // =========================================================================
   // SECTION 2: CUSTOMER MY-BOOKINGS (/api/customer/my-bookings)
+  // Requires verified Tawked OTP customer session (HttpOnly cookie or Bearer token)
   // =========================================================================
   if (pathname.includes('/customer/my-bookings') || actionParam === 'my-bookings') {
-    const phone = String(req.query.phone || parsedUrl.searchParams.get('phone') || '').trim();
-    const googleUid = String(req.query.googleUid || parsedUrl.searchParams.get('googleUid') || '').trim();
-    const customerId = String(req.query.customerId || parsedUrl.searchParams.get('customerId') || '').trim();
-
-    if (!phone && !googleUid && !customerId) {
-      return res.status(400).json({ error: 'Validation Error', message: 'يرجى تقديم رقم الهاتف أو حساب Google للبحث' });
+    const authSess = getAuthenticatedCustomerSession(req);
+    if (!authSess) {
+      return res.status(401).json({
+        success: false,
+        error: 'Unauthorized',
+        message: 'يرجى تسجيل الدخول برمز التحقق لعرض طلباتك وسجل صياناتك.'
+      });
     }
 
     try {
       const db = await getDb();
-      let verifiedPhone = '';
-      let verifiedCustomerId = customerId;
+      const verifiedPhone = authSess.phone;
+      const verifiedCustomerId = authSess.cid;
 
-      if (googleUid) {
-        const qCust = query(collection(db, 'customers'), where('googleUid', '==', googleUid), limit(1));
-        const custSnap = await getDocs(qCust);
-        if (!custSnap.empty) {
-          const cData = custSnap.docs[0].data() as Record<string, any>;
-          verifiedPhone = cData.phone || '';
-          verifiedCustomerId = custSnap.docs[0].id;
+      // Determine when this customer's Tawked OTP account was created so legacy pre-account test bookings are excluded
+      let accountCreatedMs = 0;
+      try {
+        const custSnap = await getDoc(doc(db, 'customers', verifiedCustomerId));
+        if (custSnap.exists()) {
+          accountCreatedMs = parseTimestampMs(custSnap.data()?.createdAt);
         }
-      }
-
-      if (!verifiedPhone && phone) {
-        const qPhone = query(collection(db, 'customers'), where('phone', '==', phone), limit(1));
-        const phoneSnap = await getDocs(qPhone);
-        if (!phoneSnap.empty) {
-          const cData = phoneSnap.docs[0].data() as Record<string, any>;
-          if (googleUid && cData.googleUid && cData.googleUid !== googleUid) {
-            return res.status(403).json({ error: 'Forbidden', message: 'غير مصرح بعرض سجلات هذا الرقم' });
-          }
-          verifiedPhone = cData.phone || phone;
-          verifiedCustomerId = phoneSnap.docs[0].id;
-        }
-      }
+      } catch {}
 
       const bookingsMap = new Map<string, any>();
 
       if (verifiedPhone) {
-        const qMaintPhone = query(collection(db, 'maintenance'), where('customerPhone', '==', verifiedPhone), limit(100));
-        const snapM = await getDocs(qMaintPhone);
-        snapM.forEach(d => bookingsMap.set(d.id, { id: d.id, ...(d.data() as Record<string, any>) }));
-
-        const rawDigits = verifiedPhone.replace(/\D/g, '');
-        if (rawDigits !== verifiedPhone) {
-          const qMaintRaw = query(collection(db, 'maintenance'), where('customerPhone', '==', rawDigits), limit(100));
-          const snapRaw = await getDocs(qMaintRaw);
-          snapRaw.forEach(d => bookingsMap.set(d.id, { id: d.id, ...(d.data() as Record<string, any>) }));
+        const phoneVariants = getSaudiPhoneVariants(verifiedPhone);
+        for (const variant of phoneVariants) {
+          const qMaintPhone = query(collection(db, 'maintenance'), where('customerPhone', '==', variant), limit(100));
+          const snapM = await getDocs(qMaintPhone);
+          snapM.forEach(d => bookingsMap.set(d.id, { id: d.id, ...(d.data() as Record<string, any>) }));
         }
       }
 
@@ -503,34 +1241,30 @@ export default async function portalHandler(req: Request, res: Response) {
         const qMaintCust = query(collection(db, 'maintenance'), where('customerId', '==', verifiedCustomerId), limit(100));
         const snapCust = await getDocs(qMaintCust);
         snapCust.forEach(d => bookingsMap.set(d.id, { id: d.id, ...(d.data() as Record<string, any>) }));
-
-        const qMaintPrefix = query(collection(db, 'maintenance'), where('customerId', '==', `cust_${verifiedCustomerId}`), limit(100));
-        const snapPrefix = await getDocs(qMaintPrefix);
-        snapPrefix.forEach(d => bookingsMap.set(d.id, { id: d.id, ...(d.data() as Record<string, any>) }));
       }
 
-      if (googleUid) {
-        const qMaintGoogle = query(collection(db, 'maintenance'), where('googleUid', '==', googleUid), limit(100));
-        const snapDirect = await getDocs(qMaintGoogle);
-        snapDirect.forEach(d => bookingsMap.set(d.id, { id: d.id, ...(d.data() as Record<string, any>) }));
+      let list = Array.from(bookingsMap.values());
+
+      // Exclude legacy maintenance bookings created before this customer's fresh Tawked OTP account
+      if (accountCreatedMs > 0) {
+        const cutoffMs = accountCreatedMs - 60_000;
+        list = list.filter((b) => {
+          const createdMs = parseTimestampMs(b.createdAt) || parseTimestampMs(b.updatedAt) || parseTimestampMs(b.serviceDate);
+          return createdMs >= cutoffMs;
+        });
       }
 
-      const list = Array.from(bookingsMap.values());
       list.sort((a, b) => {
-        const timeA = new Date(a.serviceDate || a.createdAt || 0).getTime();
-        const timeB = new Date(b.serviceDate || b.createdAt || 0).getTime();
+        const timeA = parseTimestampMs(a.createdAt) || parseTimestampMs(a.serviceDate);
+        const timeB = parseTimestampMs(b.createdAt) || parseTimestampMs(b.serviceDate);
         return timeB - timeA;
       });
-
-      if (list.length > 0) {
-        memoryBookingsCache = list;
-      }
 
       return res.status(200).json({ success: true, bookings: list });
     } catch (err: any) {
       if (isFirestoreQuotaError(err)) {
         console.warn('[Customer Bookings]: Operating in offline quota-exceeded mode.');
-        return res.status(200).json({ success: true, bookings: memoryBookingsCache, isOffline: true });
+        return res.status(200).json({ success: true, bookings: [], isOffline: true });
       }
       console.error('[Customer Bookings Error]:', err);
       return res.status(500).json({ error: 'Server Error', message: 'حدث خطأ أثناء جلب سجلات الحجوزات' });
@@ -955,9 +1689,13 @@ export default async function portalHandler(req: Request, res: Response) {
         let customers = snap.docs.map(d => {
           const data = d.data() as Record<string, any>;
           const { password, linkVerificationCodeHash, ...cleanData } = data;
+          const cleanCars = Array.isArray(cleanData.cars)
+            ? cleanData.cars.filter((c: any) => c && !String(c.id || '').startsWith('car_booking_'))
+            : [];
           return {
             id: d.id,
-            ...cleanData
+            ...cleanData,
+            cars: cleanCars
           };
         });
 
@@ -967,9 +1705,7 @@ export default async function portalHandler(req: Request, res: Response) {
             (c.phone && c.phone.includes(search)) ||
             (c.email && c.email.toLowerCase().includes(search))
           );
-        }
-
-        if (customers.length > 0) {
+        } else {
           memoryCustomersCache = customers;
         }
 
@@ -982,492 +1718,6 @@ export default async function portalHandler(req: Request, res: Response) {
         console.error('[Staff Customers Error]:', err);
         return res.status(500).json({ error: 'Server Error', message: 'حدث خطأ أثناء جلب سجلات العملاء' });
       }
-    }
-  }
-
-  // =========================================================================
-  // SECTION 5: CUSTOMER GOOGLE ACCOUNT LINKING (/api/customer-link/*)
-  // =========================================================================
-  const isCustomerLinkRoute = pathname.includes('/customer-link') || actionParam === 'customer-link';
-
-  if (isCustomerLinkRoute) {
-    let action = '';
-    if (pathname.includes('/customer-link/')) {
-      const sub = pathname.split('/customer-link/')[1] || '';
-      action = sub.split('/')[0].split('?')[0].trim();
-    }
-    if (!action) {
-      const qPath = (req.query?.path as string) || (req.query?.subaction as string) || '';
-      if (qPath) {
-        action = qPath.split('/')[0].split('?')[0].trim();
-      }
-    }
-    if (!action && req.query?.action && req.query.action !== 'customer-link') {
-      action = String(req.query.action).trim();
-    }
-    if (!action && req.body && req.body.action) {
-      action = String(req.body.action).trim();
-    }
-
-    const db = await getDb();
-
-    try {
-      // 1. REQUEST OTP / AUTO-LINK / REGISTER
-      if (action === 'request' || action === '/request') {
-        const { phone, googleUid, email, name, photoURL } = req.body || {};
-        const cleanPhone = unifySaudiPhone(phone);
-
-        if (!cleanPhone || !cleanPhone.startsWith('05') || cleanPhone.length !== 10) {
-          return res.status(400).json({ success: false, error: 'يرجى إدخال رقم جوال سعودي صحيح يبدأ بـ 05 ويتكون من 10 أرقام (مثال: 05XXXXXXXX)' });
-        }
-
-        if (!googleUid) {
-          return res.status(400).json({ success: false, error: 'بيانات حساب Google غير متوفرة. يرجى تسجيل الدخول بحساب Google أولاً.' });
-        }
-
-        let targetDocId = cleanPhone;
-        let existingData: any = null;
-
-        // Check 1: direct doc by phone ID
-        const directDoc = await getDoc(doc(db, 'customers', cleanPhone));
-        if (directDoc.exists()) {
-          targetDocId = directDoc.id;
-          existingData = directDoc.data();
-        } else {
-          // Check 2: query by phone field
-          const qPhone = query(collection(db, 'customers'), where('phone', '==', cleanPhone));
-          const snap = await getDocs(qPhone);
-          if (!snap.empty) {
-            targetDocId = snap.docs[0].id;
-            existingData = snap.docs[0].data();
-          } else {
-            // Check 3: check if customer doc already exists under googleUid
-            const directGoogleDoc = await getDoc(doc(db, 'customers', googleUid));
-            if (directGoogleDoc.exists()) {
-              const gData = directGoogleDoc.data();
-              if (gData.phone === cleanPhone || !gData.phone) {
-                targetDocId = directGoogleDoc.id;
-                existingData = gData;
-              }
-            }
-          }
-        }
-
-        // Scenario 1: Customer record already exists in customers collection (الصفحة التي أنشأها المركز للعميل مسبقاً)
-        if (existingData) {
-          // Merge cars from existingData.cars, existingData.vehicles, and past maintenance
-          let mergedCars: any[] = Array.isArray(existingData.cars) ? [...existingData.cars] : [];
-
-          if (Array.isArray(existingData.vehicles)) {
-            existingData.vehicles.forEach((v: any) => {
-              const modelStr = typeof v === 'string' ? v : (v.model || v.name || '');
-              const makeStr = typeof v === 'object' ? (v.make || '') : '';
-              const yearStr = typeof v === 'object' ? (v.year || '') : '';
-              const plateStr = typeof v === 'object' ? (v.plateNumber || '') : '';
-              if (modelStr || makeStr) {
-                const exists = mergedCars.some(c => 
-                  (c.model && modelStr && c.model.includes(modelStr)) || 
-                  (c.make && makeStr && c.make === makeStr && c.model === modelStr)
-                );
-                if (!exists) {
-                  mergedCars.push({
-                    id: 'car_veh_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
-                    make: makeStr || 'عام',
-                    model: modelStr || 'عام',
-                    year: yearStr || '',
-                    plateNumber: plateStr || '',
-                    addedAt: new Date().toISOString()
-                  });
-                }
-              }
-            });
-          }
-
-          // Also pull cars from maintenance collection
-          try {
-            const qMaint = query(collection(db, 'maintenance'), where('customerPhone', '==', cleanPhone), limit(50));
-            const maintSnap = await getDocs(qMaint);
-            maintSnap.docs.forEach((mDoc) => {
-              const m = mDoc.data();
-              if (m.carMake || m.carModel) {
-                const candidateMake = (m.carMake || 'عام').trim();
-                const candidateModel = (m.carModel || 'عام').trim();
-                const candidateYear = (m.carYear || '').toString().trim();
-                const candidatePlate = (m.plateNumber || '').trim();
-                const already = mergedCars.some(c => 
-                  (c.make === candidateMake || candidateMake === 'عام') && 
-                  (c.model === candidateModel || (c.model && c.model.includes(candidateModel)))
-                );
-                if (!already) {
-                  mergedCars.push({
-                    id: 'car_maint_' + mDoc.id,
-                    make: candidateMake,
-                    model: candidateModel,
-                    year: candidateYear,
-                    plateNumber: candidatePlate,
-                    addedAt: new Date().toISOString()
-                  });
-                }
-              }
-            });
-          } catch (mErr) {
-            console.warn('[Maint Sync Warning]:', mErr);
-          }
-
-          const mergedName = (existingData.name && existingData.name !== 'عميل كريم')
-            ? existingData.name
-            : (name || existingData.name || 'عميل كريم');
-
-          const updatedCustomerProfile = {
-            ...existingData,
-            id: targetDocId,
-            phone: cleanPhone,
-            googleUid: googleUid,
-            email: email || existingData.email || '',
-            photoURL: photoURL || existingData.photoURL || null,
-            name: mergedName,
-            cars: mergedCars,
-            isPendingPhone: false,
-            updatedAt: new Date().toISOString()
-          };
-
-          // Update customer record in Firestore with server worker permissions
-          await updateDoc(doc(db, 'customers', targetDocId), {
-            googleUid: googleUid,
-            email: email || existingData.email || '',
-            photoURL: photoURL || existingData.photoURL || null,
-            phone: cleanPhone,
-            name: mergedName,
-            cars: mergedCars,
-            isPendingPhone: false,
-            updatedAt: new Date().toISOString()
-          });
-
-          // Non-blocking notification to Telegram
-          sendTelegramAlert(
-            `✅ <b>تسجيل دخول عميل وفتح صفحته المسجلة مسبقاً</b> 🚗⚡\n` +
-            `━━━━━━━━━━━━━━━━━━\n` +
-            `👤 <b>اسم العميل:</b> ${escapeTelegramHtml(mergedName)}\n` +
-            `📱 <b>الجوال:</b> <code>${cleanPhone}</code>\n` +
-            `📧 <b>البريد:</b> ${escapeTelegramHtml(email || 'غير متوفر')}\n` +
-            `🚘 <b>عدد السيارات:</b> ${mergedCars.length}\n` +
-            `━━━━━━━━━━━━━━━━━━\n` +
-            `تمت مطابقة رقم الجوال وفتح الصفحة المسجلة له فوراً.`
-          ).catch(err => console.warn('[Telegram Alert Warning]:', err));
-
-          return res.status(200).json({
-            success: true,
-            exists: true,
-            alreadyLinked: true,
-            customerId: targetDocId,
-            profile: updatedCustomerProfile
-          });
-        }
-
-        // Scenario 2: No doc in customers yet, but customer has past maintenance bookings
-        let pastCars: any[] = [];
-        let pastVisits = 0;
-        let pastName = '';
-        try {
-          const qMaint = query(collection(db, 'maintenance'), where('customerPhone', '==', cleanPhone), limit(50));
-          const maintSnap = await getDocs(qMaint);
-          if (!maintSnap.empty) {
-            pastVisits = maintSnap.size;
-            maintSnap.docs.forEach((mDoc) => {
-              const m = mDoc.data();
-              if (!pastName && m.customerName && m.customerName !== 'عميل كريم') {
-                pastName = m.customerName;
-              }
-              if (m.carMake || m.carModel) {
-                const candidateMake = (m.carMake || 'عام').trim();
-                const candidateModel = (m.carModel || 'عام').trim();
-                const candidateYear = (m.carYear || '').toString().trim();
-                const candidatePlate = (m.plateNumber || '').trim();
-                const already = pastCars.some(c => c.make === candidateMake && c.model === candidateModel && c.year === candidateYear);
-                if (!already) {
-                  pastCars.push({
-                    id: 'car_maint_' + mDoc.id,
-                    make: candidateMake,
-                    model: candidateModel,
-                    year: candidateYear,
-                    plateNumber: candidatePlate,
-                    addedAt: new Date().toISOString()
-                  });
-                }
-              }
-            });
-          }
-        } catch (mErr) {
-          console.warn('[Maint Sync Warning]:', mErr);
-        }
-
-        // Scenario 3: Brand new customer or new customer with past bookings
-        const finalName = pastName || name || 'عميل كريم';
-        const newCustomerProfile = {
-          id: googleUid,
-          name: finalName,
-          email: email || '',
-          phone: cleanPhone,
-          photoURL: photoURL || null,
-          googleUid: googleUid,
-          cars: pastCars,
-          totalVisits: pastVisits,
-          totalSpent: 0,
-          status: pastVisits >= 3 ? 'vip' : 'new',
-          isPendingPhone: false,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString()
-        };
-
-        // Save customer document safely on server
-        await setDoc(doc(db, 'customers', googleUid), newCustomerProfile, { merge: true });
-
-        sendTelegramAlert(
-          `✨ <b>تسجيل عميل جديد وفتح صفحة خاصة به</b> 🚗⚡\n` +
-          `━━━━━━━━━━━━━━━━━━\n` +
-          `👤 <b>اسم العميل:</b> ${escapeTelegramHtml(finalName)}\n` +
-          `📱 <b>الجوال:</b> <code>${cleanPhone}</code>\n` +
-          `📧 <b>البريد:</b> ${escapeTelegramHtml(email || 'غير متوفر')}\n` +
-          `━━━━━━━━━━━━━━━━━━\n` +
-          `تم إنشاء صفحة العميل بنجاح.`
-        ).catch(err => console.warn('[Telegram Alert Warning]:', err));
-
-        return res.status(200).json({
-          success: true,
-          exists: pastVisits > 0,
-          created: true,
-          customerId: googleUid,
-          profile: newCustomerProfile
-        });
-      }
-
-      // 2. VERIFY OTP
-      if (action === 'verify' || action === '/verify') {
-        const { customerId, inputCode, googleUid, email, name, photoURL } = req.body || {};
-
-        if (!customerId || !googleUid) {
-          return res.status(400).json({ success: false, error: 'بيانات الطلب غير مكتملة' });
-        }
-
-        const custRef = doc(db, 'customers', customerId);
-        const snap = await getDoc(custRef);
-        if (!snap.exists()) {
-          return res.status(404).json({ success: false, error: 'تعذر العثور على ملف العميل' });
-        }
-
-        const existingData = snap.data() as Record<string, any>;
-
-        if (existingData.linkVerificationStatus === 'verified' && existingData.googleUid === googleUid) {
-          return res.json({ success: true, adminApproved: true });
-        }
-
-        if (existingData.blockedUntil && Date.now() < existingData.blockedUntil) {
-          const remainingMinutes = Math.max(1, Math.ceil((existingData.blockedUntil - Date.now()) / 60000));
-          return res.status(429).json({
-            success: false,
-            blocked: true,
-            error: `الرقم مجمد مؤقتاً لكثرة المحاولات الخاطئة. يرجى المحاولة بعد ${remainingMinutes} دقيقة أو التواصل مع الإدارة.`
-          });
-        }
-
-        if (existingData.linkVerificationExpiresAt && Date.now() > existingData.linkVerificationExpiresAt) {
-          return res.status(400).json({
-            success: false,
-            expired: true,
-            error: 'انتهت صلاحية رمز التحقق (15 دقيقة). يرجى إعادة طلب رمز جديد.'
-          });
-        }
-
-        const cleanInput = String(inputCode || '').trim();
-        if (!cleanInput) {
-          return res.status(400).json({ success: false, error: 'يرجى إدخال رمز التحقق' });
-        }
-
-        const inputHash = crypto.createHash('sha256').update(cleanInput + ':' + googleUid).digest('hex');
-        const isMatch = inputHash === existingData.linkVerificationCodeHash;
-
-        if (!isMatch) {
-          const newFailed = (existingData.failedOtpAttempts || 0) + 1;
-          if (newFailed >= 3) {
-            const blockUntil = Date.now() + 15 * 60 * 1000;
-            await updateDoc(custRef, {
-              failedOtpAttempts: newFailed,
-              blockedUntil: blockUntil,
-              linkVerificationStatus: 'rejected',
-              linkVerificationCodeHash: null,
-              updatedAt: new Date().toISOString()
-            });
-            return res.status(429).json({
-              success: false,
-              blocked: true,
-              error: 'تم استنفاد الحد الأقصى للمحاولات (3 محاولات خاطئة). تم إلغاء الطلب وتجميد المحاولات لمدة 15 دقيقة لحماية الحساب.'
-            });
-          } else {
-            await updateDoc(custRef, {
-              failedOtpAttempts: newFailed,
-              updatedAt: new Date().toISOString()
-            });
-            return res.status(400).json({
-              success: false,
-              remainingAttempts: 3 - newFailed,
-              error: `رمز التحقق غير صحيح. يرجى التأكد من الرمز (متبقي ${3 - newFailed} محاولات).`
-            });
-          }
-        }
-
-        const mergedName = (existingData.name && existingData.name !== 'عميل كريم')
-          ? existingData.name
-          : (name || existingData.name || 'عميل كريم');
-
-        await updateDoc(custRef, {
-          googleUid,
-          email: email || existingData.email || '',
-          name: mergedName,
-          photoURL: photoURL || existingData.photoURL || null,
-          linkVerificationStatus: 'verified',
-          linkVerificationCodeHash: null,
-          linkVerificationExpiresAt: null,
-          failedOtpAttempts: 0,
-          blockedUntil: null,
-          approvedBy: 'OTP Code (توثيق رمز التحقق)',
-          approvedAt: new Date().toISOString(),
-          pendingLinkGoogleUid: null,
-          pendingLinkEmail: null,
-          pendingLinkName: null,
-          pendingLinkPhoto: null,
-          updatedAt: new Date().toISOString()
-        });
-
-        if (googleUid && googleUid !== customerId) {
-          try {
-            const dummyRef = doc(db, 'customers', googleUid);
-            const dummySnap = await getDoc(dummyRef);
-            if (dummySnap.exists()) {
-              const dData = dummySnap.data() as Record<string, any>;
-              const hasNoCars = !Array.isArray(dData.cars) || dData.cars.length === 0;
-              const hasNoVisits = !dData.totalVisits || dData.totalVisits === 0;
-              if (hasNoCars && hasNoVisits) {
-                await deleteDoc(dummyRef);
-              }
-            }
-          } catch (delErr) {
-            console.warn('Dummy cleanup warning:', delErr);
-          }
-        }
-
-        const updatedSnap = await getDoc(custRef);
-        const updatedProfile = updatedSnap.exists() ? { id: custRef.id, ...updatedSnap.data() } : null;
-
-        return res.json({ success: true, profile: updatedProfile });
-      }
-
-      // 3. APPROVE LINK (SUPER ADMIN)
-      if (action === 'approve' || action === '/approve') {
-        const { customerId, adminId, adminName, adminRole, isSuperAdmin: bodyIsSuperAdmin } = req.body || {};
-
-        const isSuperAdmin = bodyIsSuperAdmin === true || adminRole === 'super_admin' || req.headers['x-admin-role'] === 'super_admin';
-        if (!isSuperAdmin) {
-          return res.status(403).json({
-            success: false,
-            error: 'غير مصرح: اعتماد ربط الحسابات محصور على المدير العام (Super Admin) فقط.'
-          });
-        }
-
-        if (!customerId) {
-          return res.status(400).json({ success: false, error: 'معرف العميل مطلوب' });
-        }
-
-        const custRef = doc(db, 'customers', customerId);
-        const snap = await getDoc(custRef);
-        if (!snap.exists()) {
-          return res.status(404).json({ success: false, error: 'تعذر العثور على ملف العميل' });
-        }
-
-        const existingData = snap.data() as Record<string, any>;
-
-        if (!existingData.pendingLinkGoogleUid) {
-          return res.status(400).json({ success: false, error: 'لا يوجد حساب Google معلق بانتظار الاعتماد لهذا العميل' });
-        }
-
-        if (existingData.linkVerificationExpiresAt && Date.now() > existingData.linkVerificationExpiresAt) {
-          return res.status(400).json({
-            success: false,
-            error: 'لا يمكن اعتماد هذا الطلب لأنه منتهي الصلاحية (أكثر من 15 دقيقة). يرجى إبلاغ العميل بطلب ربط جديد.'
-          });
-        }
-
-        const approverTitle = adminName ? `${adminName} (Super Admin)` : 'المدير العام (Super Admin)';
-        const approvedAt = new Date().toISOString();
-
-        await updateDoc(custRef, {
-          googleUid: existingData.pendingLinkGoogleUid,
-          email: existingData.pendingLinkEmail || existingData.email || '',
-          name: (existingData.name && existingData.name !== 'عميل كريم') ? existingData.name : (existingData.pendingLinkName || existingData.name || 'عميل كريم'),
-          linkVerificationStatus: 'verified',
-          approvedBy: approverTitle,
-          approvedAt,
-          linkVerificationCodeHash: null,
-          linkVerificationExpiresAt: null,
-          failedOtpAttempts: 0,
-          blockedUntil: null,
-          pendingLinkGoogleUid: null,
-          pendingLinkEmail: null,
-          pendingLinkName: null,
-          pendingLinkPhoto: null,
-          updatedAt: approvedAt
-        });
-
-        if (existingData.pendingLinkGoogleUid && existingData.pendingLinkGoogleUid !== customerId) {
-          try {
-            const dummyRef = doc(db, 'customers', existingData.pendingLinkGoogleUid);
-            const dummySnap = await getDoc(dummyRef);
-            if (dummySnap.exists()) {
-              const dData = dummySnap.data() as Record<string, any>;
-              const hasNoCars = !Array.isArray(dData.cars) || dData.cars.length === 0;
-              const hasNoVisits = !dData.totalVisits || dData.totalVisits === 0;
-              if (hasNoCars && hasNoVisits) {
-                await deleteDoc(dummyRef);
-              }
-            }
-          } catch (delErr) {
-            console.warn('Dummy cleanup ignore:', delErr);
-          }
-        }
-
-        return res.json({ success: true, approvedBy: approverTitle, approvedAt });
-      }
-
-      // 4. REJECT LINK (SUPER ADMIN)
-      if (action === 'reject' || action === '/reject') {
-        const { customerId, adminRole, isSuperAdmin: bodyIsSuperAdmin } = req.body || {};
-
-        const isSuperAdmin = bodyIsSuperAdmin === true || adminRole === 'super_admin' || req.headers['x-admin-role'] === 'super_admin';
-        if (!isSuperAdmin) {
-          return res.status(403).json({
-            success: false,
-            error: 'غير مصرح: رفض طلبات الربط محصور على المدير العام (Super Admin) فقط.'
-          });
-        }
-
-        const custRef = doc(db, 'customers', customerId);
-        await updateDoc(custRef, {
-          linkVerificationStatus: 'rejected',
-          linkVerificationCodeHash: null,
-          linkVerificationExpiresAt: null,
-          pendingLinkGoogleUid: null,
-          pendingLinkEmail: null,
-          pendingLinkName: null,
-          pendingLinkPhoto: null,
-          updatedAt: new Date().toISOString()
-        });
-
-        return res.json({ success: true });
-      }
-
-      return res.status(404).json({ success: false, error: 'الإجراء غير مدعوم' });
-    } catch (err: any) {
-      console.error('Customer Link API Error:', err);
-      return res.status(500).json({ success: false, error: err.message || 'حدث خطأ في الخادم أثناء معالجة الطلب' });
     }
   }
 
