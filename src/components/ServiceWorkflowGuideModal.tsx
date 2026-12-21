@@ -125,11 +125,11 @@ export const ServiceWorkflowGuideModal: React.FC<ServiceWorkflowGuideModalProps>
                   </div>
                   <div className="space-y-1">
                     <h5 className="font-bold text-white text-sm flex items-center gap-2">
-                      <span>تحديد الخدمة وبيانات السيارة</span>
+                      <span>تسجيل الدخول وتحديد الخدمة والسيارة</span>
                       <span className="text-[10px] bg-brand-red/20 text-brand-red px-2 py-0.5 rounded-full border border-brand-red/30 font-bold">خطوة أساسية</span>
                     </h5>
                     <p className="text-xs text-gray-300 leading-relaxed">
-                      يحدد العميل نوع الصيانة (ميكانيكا، كهرباء، فحص كمبيوتر، فحمات وزيوت، تكييف، أو صيانة دورية) ويكتب ماركة وموديل وسنة صنع السيارة ووصف المشكلة.
+                      يسجل العميل دخوله برقم الجوال ورمز التحقق (SMS)، ثم يختار سيارته المحفوظة أو يضيف سيارة جديدة ويحدد نوع الصيانة ووصف المشكلة.
                     </p>
                   </div>
                 </div>
@@ -177,7 +177,7 @@ export const ServiceWorkflowGuideModal: React.FC<ServiceWorkflowGuideModalProps>
                       <span className="text-[10px] bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded-full border border-amber-500/30 font-bold">تتبع مباشر</span>
                     </h5>
                     <p className="text-xs text-gray-300 leading-relaxed">
-                      يصل العميل إشعار فوري برقم الحجز الخاص به مع إمكانية متابعة حالة الطلب والـ Timeline المصور من خلال الموقع أو عبر محادثة واتساب الرسمية.
+                      يُحفظ الطلب فوراً في حساب العميل برقم الحجز الخاص به مع إمكانية متابعة حالة الطلب والتقرير المصور مباشرة من داخل حسابه على الموقع.
                     </p>
                   </div>
                 </div>
@@ -190,10 +190,10 @@ export const ServiceWorkflowGuideModal: React.FC<ServiceWorkflowGuideModalProps>
                   <div className="space-y-1">
                     <h5 className="font-bold text-white text-sm flex items-center gap-2">
                       <span>وصول الفني وتصوير السيارة بالفيديو وبدء الصيانة</span>
-                      <span className="text-[10px] bg-emerald-500/20 text-emerald-400 px-2 py-0.5 rounded-full border border-emerald-500/30 font-bold">أمان وضمان</span>
+                      <span className="text-[10px] bg-emerald-500/20 text-emerald-400 px-2 py-0.5 rounded-full border border-emerald-500/30 font-bold">توثيق وشفافية</span>
                     </h5>
                     <p className="text-xs text-gray-300 leading-relaxed">
-                      فور وصول الفني، يقوم بتصوير فيديو شامل للسيارة لتوثيق حالتها الخارجية والعداد، ثم يشرع في أعمال الصيانة مع إمكانية رفع صور القطع التالفة والجديدة، وإشعار العميل عند الانتهاء.
+                      فور وصول الفني، يقوم بتصوير فيديو شامل للسيارة لتوثيق حالتها الخارجية والعداد، ثم يشرع في أعمال الصيانة مع رفع صور القطع التالفة والجديدة في حساب العميل.
                     </p>
                   </div>
                 </div>

@@ -183,15 +183,154 @@ const trackAttempts = new Map<string, { count: number; resetAt: number }>();
 const customerOtpPhoneCooldown = new Map<string, number>();
 const customerOtpIpWindow = new Map<string, { count: number; resetAt: number }>();
 const customerOtpVerifyAttempts = new Map<string, { count: number; resetAt: number }>();
+const customerPasswordLoginAttempts = new Map<string, { count: number; lockedUntil: number }>();
 
 // =========================================================================
-// CUSTOMER OTP SESSION & TAWKED VERIFY HELPERS
+// CUSTOMER OTP SESSION, PASSWORD AUTH & SMS ANTI-ABUSE SHIELD
 // =========================================================================
 const CUSTOMER_COOKIE_NAME = 'drfix_cust_sess';
 const CUSTOMER_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const OTP_CHALLENGE_TTL_MS = 10 * 60 * 1000; // 10 minutes
-const OTP_RESEND_COOLDOWN_SEC = 60;
+const HUMAN_CHALLENGE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const HUMAN_MIN_FILL_MS = 1500; // Minimum 1.5s to block instant bot scripts
+const OTP_RESEND_COOLDOWN_SEC = 90; // 90s minimum cooldown per phone
+const MAX_SMS_PER_PHONE_PER_DAY = 3; // Max 3 SMS per phone in 24h
+const MAX_SMS_PER_IP_PER_DAY = 5; // Max 5 SMS per IP in 24h
+const MAX_GLOBAL_SMS_PER_DAY = Math.max(5, Number(cleanEnv(process.env.MAX_DAILY_OTP_SMS)) || 40);
+const SMS_GUARD_COLLECTION = 'payment_audit_logs'; // Backend-only Firestore collection (isAccountingBackend)
 const EPHEMERAL_CUSTOMER_SECRET = crypto.randomBytes(32).toString('hex');
+
+function getUtcDayKey(nowMs = Date.now()): string {
+  return new Date(nowMs).toISOString().slice(0, 10);
+}
+
+function hashRateKey(raw: string): string {
+  return crypto.createHash('sha256').update(`drfix-rl:${raw}`).digest('hex').slice(0, 20);
+}
+
+async function checkPersistentSmsQuota(
+  db: any,
+  phoneDigits: string,
+  clientIp: string
+): Promise<{ allowed: boolean; status?: number; retryAfter?: number; message?: string }> {
+  const now = Date.now();
+  const dayKey = getUtcDayKey(now);
+  const ipHash = hashRateKey(clientIp || 'unknown');
+
+  // 1. Fast in-memory cooldown check first
+  const memCooldown = customerOtpPhoneCooldown.get(phoneDigits) || 0;
+  if (memCooldown > now) {
+    const retryAfter = Math.ceil((memCooldown - now) / 1000);
+    return {
+      allowed: false,
+      status: 429,
+      retryAfter,
+      message: `تم إرسال رمز التحقق مؤخراً. يرجى الانتظار ${retryAfter} ثانية قبل طلب رمز جديد.`
+    };
+  }
+
+  // 2. Persistent cross-container Firestore checks (works reliably across Vercel serverless cold starts)
+  try {
+    const [phoneSnap, ipSnap, globalSnap] = await Promise.all([
+      getDoc(doc(db, SMS_GUARD_COLLECTION, `sms_rl_phone_${phoneDigits}`)),
+      getDoc(doc(db, SMS_GUARD_COLLECTION, `sms_rl_ip_${ipHash}`)),
+      getDoc(doc(db, SMS_GUARD_COLLECTION, `sms_rl_global_${dayKey}`))
+    ]);
+
+    if (phoneSnap.exists()) {
+      const pData = phoneSnap.data() as Record<string, any>;
+      const lastSentAt = Number(pData.lastSentAt || 0);
+      const cooldownEnd = lastSentAt + OTP_RESEND_COOLDOWN_SEC * 1000;
+      if (cooldownEnd > now) {
+        const retryAfter = Math.ceil((cooldownEnd - now) / 1000);
+        customerOtpPhoneCooldown.set(phoneDigits, cooldownEnd);
+        return {
+          allowed: false,
+          status: 429,
+          retryAfter,
+          message: `تم إرسال رمز التحقق لهذا الرقم مؤخراً. يرجى الانتظار ${retryAfter} ثانية.`
+        };
+      }
+      const sameDayCount = pData.dayKey === dayKey ? Number(pData.count || 0) : 0;
+      if (sameDayCount >= MAX_SMS_PER_PHONE_PER_DAY) {
+        return {
+          allowed: false,
+          status: 429,
+          message: 'تم الوصول للحد الأقصى اليومي لرسائل التحقق لهذا الرقم (3 رسائل يومياً). يرجى تسجيل الدخول بكلمة المرور أو المحاولة غداً.'
+        };
+      }
+    }
+
+    if (ipSnap.exists()) {
+      const iData = ipSnap.data() as Record<string, any>;
+      const sameDayIpCount = iData.dayKey === dayKey ? Number(iData.count || 0) : 0;
+      if (sameDayIpCount >= MAX_SMS_PER_IP_PER_DAY) {
+        return {
+          allowed: false,
+          status: 429,
+          message: 'تم تجاوز الحد الأقصى اليومي لطلبات رموز التحقق من جهازك لحماية الخدمة. يرجى المحاولة غداً.'
+        };
+      }
+    }
+
+    if (globalSnap.exists()) {
+      const gData = globalSnap.data() as Record<string, any>;
+      const globalCount = Number(gData.count || 0);
+      if (globalCount >= MAX_GLOBAL_SMS_PER_DAY) {
+        return {
+          allowed: false,
+          status: 429,
+          message: 'تم الوصول للحد اليومي الآمن لإرسال رسائل التحقق على الموقع حالياً. يرجى المحاولة لاحقاً أو التواصل معنا عبر واتساب للاستفسارات.'
+        };
+      }
+    }
+  } catch (rlErr: any) {
+    console.warn('[SMS Guard Read Warn]:', rlErr?.message || rlErr);
+  }
+
+  return { allowed: true };
+}
+
+async function recordPersistentSmsSend(db: any, phoneDigits: string, clientIp: string): Promise<void> {
+  const now = Date.now();
+  const dayKey = getUtcDayKey(now);
+  const ipHash = hashRateKey(clientIp || 'unknown');
+  customerOtpPhoneCooldown.set(phoneDigits, now + OTP_RESEND_COOLDOWN_SEC * 1000);
+
+  try {
+    const phoneRef = doc(db, SMS_GUARD_COLLECTION, `sms_rl_phone_${phoneDigits}`);
+    const ipRef = doc(db, SMS_GUARD_COLLECTION, `sms_rl_ip_${ipHash}`);
+    const globalRef = doc(db, SMS_GUARD_COLLECTION, `sms_rl_global_${dayKey}`);
+
+    const [phoneSnap, ipSnap, globalSnap] = await Promise.all([
+      getDoc(phoneRef),
+      getDoc(ipRef),
+      getDoc(globalRef)
+    ]);
+
+    const prevPhoneCount = phoneSnap.exists() && phoneSnap.data()?.dayKey === dayKey ? Number(phoneSnap.data()?.count || 0) : 0;
+    const prevIpCount = ipSnap.exists() && ipSnap.data()?.dayKey === dayKey ? Number(ipSnap.data()?.count || 0) : 0;
+    const prevGlobalCount = globalSnap.exists() ? Number(globalSnap.data()?.count || 0) : 0;
+    const nextGlobalCount = prevGlobalCount + 1;
+
+    await Promise.all([
+      setDoc(phoneRef, { kind: 'sms_rl_phone', dayKey, count: prevPhoneCount + 1, lastSentAt: now, updatedAt: new Date(now).toISOString() }),
+      setDoc(ipRef, { kind: 'sms_rl_ip', dayKey, count: prevIpCount + 1, lastSentAt: now, updatedAt: new Date(now).toISOString() }),
+      setDoc(globalRef, { kind: 'sms_rl_global', dayKey, count: nextGlobalCount, lastSentAt: now, updatedAt: new Date(now).toISOString() })
+    ]);
+
+    // Alert owner if daily SMS usage reaches 80% of circuit breaker limit
+    const warnThreshold = Math.max(3, Math.floor(MAX_GLOBAL_SMS_PER_DAY * 0.8));
+    if (nextGlobalCount === warnThreshold || nextGlobalCount === MAX_GLOBAL_SMS_PER_DAY) {
+      sendTelegramAlert(
+        `🛡️ <b>تنبيه حماية رسائل التحقق (DR.FIX)</b>\n` +
+        `تم إرسال <b>${nextGlobalCount} / ${MAX_GLOBAL_SMS_PER_DAY}</b> رسالة تحقق اليوم (${dayKey}).`
+      ).catch(() => {});
+    }
+  } catch (recErr: any) {
+    console.warn('[SMS Guard Write Warn]:', recErr?.message || recErr);
+  }
+}
 
 function getCustomerSessionSecret(): string {
   const configured = cleanEnv(process.env.CUSTOMER_SESSION_SECRET) || cleanEnv(process.env.ACCOUNTING_SESSION_SECRET);
@@ -385,7 +524,7 @@ function getSaudiPhoneVariants(localDigits: string): string[] {
 }
 
 function sanitizeCustomerForClient(docId: string, data: Record<string, any>) {
-  const { password, linkVerificationCode, ...safe } = data || {};
+  const { password, passwordHash, linkVerificationCode, linkVerificationCodeHash, ...safe } = data || {};
   return {
     ...safe,
     id: docId,
@@ -393,9 +532,12 @@ function sanitizeCustomerForClient(docId: string, data: Record<string, any>) {
     phone: String(safe.phone || docId),
     email: String(safe.email || ''),
     address: String(safe.address || ''),
+    city: String(safe.city || ''),
     cars: Array.isArray(safe.cars) ? safe.cars : [],
     removedCars: Array.isArray(safe.removedCars) ? safe.removedCars : [],
-    authProvider: safe.authProvider || 'tawked_otp'
+    phoneVerified: safe.phoneVerified !== false,
+    hasPassword: Boolean(passwordHash || password),
+    authProvider: safe.authProvider || 'tawked_otp_password'
   };
 }
 
@@ -416,7 +558,7 @@ async function callTawkedVerifyApi(
   body?: Record<string, any>,
   extraHeaders?: Record<string, string>
 ): Promise<{ ok: boolean; status: number; data: any }> {
-  const apiKey = (process.env.TAWKED_API_KEY || '').trim();
+  const apiKey = cleanEnv(process.env.TAWKED_API_KEY);
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 12000);
   try {
@@ -580,10 +722,169 @@ export default async function portalHandler(req: Request, res: Response) {
       .toLowerCase();
 
     // -----------------------------------------------------------------------
-    // 0.1 POST /api/customer-auth/start — Send OTP via Tawked Verify
+    // 0.0 GET /api/customer-auth/challenge — Signed Human Verification Check
+    // -----------------------------------------------------------------------
+    if (subAction === 'challenge' && req.method === 'GET') {
+      const a = 2 + crypto.randomInt(8); // 2..9
+      const b = 1 + crypto.randomInt(8); // 1..8
+      const answer = String(a + b);
+      const nonce = crypto.randomBytes(8).toString('hex');
+      const ansHash = crypto
+        .createHmac('sha256', getCustomerSessionSecret())
+        .update(`hc:${nonce}:${answer}`)
+        .digest('hex');
+      const now = Date.now();
+      const humanToken = signCustomerToken({
+        typ: 'human_check',
+        nonce,
+        ansHash,
+        iat: now,
+        exp: now + HUMAN_CHALLENGE_TTL_MS
+      });
+      return res.status(200).json({
+        ok: true,
+        humanToken,
+        question: `كم ناتج ${a} + ${b} ؟`
+      });
+    }
+
+    // -----------------------------------------------------------------------
+    // 0.05 POST /api/customer-auth/login — Returning Customer Login (0 SMS!)
+    // -----------------------------------------------------------------------
+    if (subAction === 'login' && req.method === 'POST') {
+      const rawPhone = String(req.body?.phone || '').trim();
+      const rawPassword = String(req.body?.password || '').trim();
+      const digits = unifySaudiPhone(rawPhone);
+
+      if (!digits || !digits.startsWith('05') || digits.length !== 10) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Validation Error',
+          message: 'يرجى إدخال رقم جوال سعودي صحيح يبدأ بـ 05 ومكون من 10 أرقام.'
+        });
+      }
+
+      if (!rawPassword || rawPassword.length < 4) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Validation Error',
+          message: 'يرجى إدخال كلمة المرور.'
+        });
+      }
+
+      const now = Date.now();
+      const lockKey = `${digits}:${hashRateKey(clientIp)}`;
+      const memLock = customerPasswordLoginAttempts.get(lockKey);
+      if (memLock && memLock.lockedUntil > now) {
+        const mins = Math.max(1, Math.ceil((memLock.lockedUntil - now) / 60000));
+        return res.status(429).json({
+          ok: false,
+          error: 'Locked Out',
+          message: `تم تجاوز عدد محاولات الدخول الخاطئة. يرجى المحاولة بعد ${mins} دقيقة.`
+        });
+      }
+
+      try {
+        const db = await getDb();
+        let customerDocId = digits;
+        let existingData: Record<string, any> | null = null;
+
+        const directSnap = await getDoc(doc(db, 'customers', digits));
+        if (directSnap.exists()) {
+          existingData = directSnap.data() as Record<string, any>;
+          customerDocId = directSnap.id;
+        } else {
+          const qSnap = await getDocs(query(collection(db, 'customers'), where('phone', '==', digits), limit(1)));
+          if (!qSnap.empty) {
+            existingData = qSnap.docs[0].data() as Record<string, any>;
+            customerDocId = qSnap.docs[0].id;
+          }
+        }
+
+        if (!existingData) {
+          return res.status(401).json({
+            ok: false,
+            code: 'INVALID_CREDENTIALS',
+            error: 'Invalid Credentials',
+            message: 'رقم الجوال غير مسجل لدينا بعد. يرجى اختيار (حساب جديد وتوثيق) لإنشاء حسابك.'
+          });
+        }
+
+        const storedHash = existingData.passwordHash || existingData.password || '';
+        if (!storedHash) {
+          return res.status(403).json({
+            ok: false,
+            code: 'NEEDS_PASSWORD_SETUP',
+            error: 'Password Not Set',
+            message: 'حسابك موثّق بدون كلمة مرور حالياً. اضغط على (نسيت / تعيين كلمة مرور) لوضع كلمة مرور دائمة والدخول بدون رسائل مستقبلاً.'
+          });
+        }
+
+        const verifiedPwd = verifyPasswordScrypt(rawPassword, storedHash);
+        if (!verifiedPwd.valid) {
+          const prevCount = memLock && memLock.lockedUntil <= now ? memLock.count : (memLock?.count || 0);
+          const nextCount = prevCount + 1;
+          customerPasswordLoginAttempts.set(lockKey, {
+            count: nextCount,
+            lockedUntil: nextCount >= 6 ? now + 15 * 60 * 1000 : 0
+          });
+          return res.status(401).json({
+            ok: false,
+            code: 'INVALID_CREDENTIALS',
+            error: 'Invalid Credentials',
+            message: 'كلمة المرور غير صحيحة. تأكد منها أو اضغط على (نسيت كلمة المرور).'
+          });
+        }
+
+        customerPasswordLoginAttempts.delete(lockKey);
+
+        const cleanedCars = Array.isArray(existingData.cars)
+          ? existingData.cars.filter((c: any) => c && !String(c.id || '').startsWith('car_booking_'))
+          : [];
+        const nowIso = new Date().toISOString();
+        const patch: Record<string, any> = {
+          lastLoginAt: nowIso,
+          updatedAt: serverTimestamp()
+        };
+        if (verifiedPwd.needsUpgrade) {
+          patch.passwordHash = hashPasswordScrypt(rawPassword);
+        }
+        if (Array.isArray(existingData.cars) && cleanedCars.length !== existingData.cars.length) {
+          patch.cars = cleanedCars;
+        }
+        await updateDoc(doc(db, 'customers', customerDocId), patch);
+
+        const finalProfile: Record<string, any> = { ...existingData, ...patch, cars: cleanedCars, updatedAt: nowIso };
+        const sessionToken = signCustomerToken({
+          typ: 'cust_sess',
+          cid: customerDocId,
+          phone: digits,
+          name: String(finalProfile.name || 'عميل كريم'),
+          exp: Date.now() + CUSTOMER_SESSION_TTL_MS
+        });
+        setCustomerSessionCookie(req, res, sessionToken);
+
+        return res.status(200).json({
+          ok: true,
+          sessionToken,
+          customer: sanitizeCustomerForClient(customerDocId, finalProfile)
+        });
+      } catch (err: any) {
+        console.error('[Customer Password Login Error]:', err?.message || err);
+        return res.status(500).json({
+          ok: false,
+          error: 'Server Error',
+          message: 'حدث خطأ أثناء تسجيل الدخول. يرجى المحاولة مجدداً.'
+        });
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // 0.1 POST /api/customer-auth/start — Send Protected One-Time SMS OTP
+    //     Used ONLY for new account registration or password reset!
     // -----------------------------------------------------------------------
     if (subAction === 'start' && req.method === 'POST') {
-      const apiKey = (process.env.TAWKED_API_KEY || '').trim();
+      const apiKey = cleanEnv(process.env.TAWKED_API_KEY);
       if (!apiKey) {
         return res.status(503).json({
           ok: false,
@@ -592,11 +893,57 @@ export default async function portalHandler(req: Request, res: Response) {
         });
       }
 
+      // Layer 1: Anti-bot honeypot field (real humans never fill this hidden input)
+      const honeypot = String(req.body?.website || '').trim();
+      if (honeypot) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Blocked',
+          message: 'تعذر معالجة الطلب.'
+        });
+      }
+
+      // Layer 2: Server-signed human verification math check (HMAC-hashed answer) + minimum fill time
+      const humanCheck = verifyCustomerToken<{ typ: string; nonce: string; ansHash: string; iat: number; exp: number }>(
+        req.body?.humanToken
+      );
+      const userAnswer = normalizeOtpDigits(req.body?.humanAnswer);
+      const now = Date.now();
+      let isHumanAnswerValid = false;
+      if (humanCheck && humanCheck.typ === 'human_check' && humanCheck.nonce && humanCheck.ansHash && userAnswer) {
+        const expectedAnsHash = crypto
+          .createHmac('sha256', getCustomerSessionSecret())
+          .update(`hc:${humanCheck.nonce}:${userAnswer}`)
+          .digest('hex');
+        const providedBuf = Buffer.from(humanCheck.ansHash, 'utf8');
+        const expectedBuf = Buffer.from(expectedAnsHash, 'utf8');
+        isHumanAnswerValid = providedBuf.length === expectedBuf.length && crypto.timingSafeEqual(providedBuf, expectedBuf);
+      }
+      if (!isHumanAnswerValid) {
+        return res.status(400).json({
+          ok: false,
+          code: 'HUMAN_CHECK_FAILED',
+          error: 'Human Check Failed',
+          message: 'إجابة سؤال التحقق الأمني غير صحيحة أو منتهية. يرجى حل السؤال البسيط والمحاولة مجدداً.'
+        });
+      }
+      if (now - Number(humanCheck!.iat || 0) < HUMAN_MIN_FILL_MS) {
+        return res.status(429).json({
+          ok: false,
+          code: 'TOO_FAST',
+          error: 'Too Fast',
+          message: 'يرجى التأكد من البيانات ثم المحاولة بعد ثوانٍ.'
+        });
+      }
+
+      const mode = String(req.body?.mode || 'register').trim().toLowerCase() === 'reset' ? 'reset' : 'register';
       const rawName = String(req.body?.name || '').trim().replace(/\s+/g, ' ');
+      const rawCity = String(req.body?.city || '').trim().slice(0, 80);
       const rawPhone = String(req.body?.phone || '').trim();
+      const rawPassword = String(req.body?.password || '').trim();
       const digits = unifySaudiPhone(rawPhone);
 
-      if (!rawName || rawName.length < 2 || rawName.length > 80) {
+      if (mode === 'register' && (!rawName || rawName.length < 2 || rawName.length > 80)) {
         return res.status(400).json({
           ok: false,
           error: 'Validation Error',
@@ -612,39 +959,63 @@ export default async function portalHandler(req: Request, res: Response) {
         });
       }
 
-      const now = Date.now();
-      // Per-IP rate limit (max 8 OTP starts per 15 minutes) to protect Tawked wallet
-      const ipEntry = customerOtpIpWindow.get(clientIp);
-      if (ipEntry && ipEntry.resetAt > now) {
-        if (ipEntry.count >= 8) {
-          return res.status(429).json({
-            ok: false,
-            error: 'Too Many Requests',
-            message: 'تم إرسال عدة طلبات تحقق مؤخراً. يرجى الانتظار بضع دقائق والمحاولة مجدداً.'
-          });
-        }
-      } else {
-        customerOtpIpWindow.set(clientIp, { count: 0, resetAt: now + 15 * 60 * 1000 });
-      }
-
-      // Per-phone 60-second cooldown to prevent accidental double SMS charges
-      const cooldownUntil = customerOtpPhoneCooldown.get(digits) || 0;
-      if (cooldownUntil > now) {
-        const retryAfter = Math.ceil((cooldownUntil - now) / 1000);
-        return res.status(429).json({
+      if (!rawPassword || rawPassword.length < 6 || rawPassword.length > 72) {
+        return res.status(400).json({
           ok: false,
-          error: 'Cooldown Active',
-          retryAfter,
-          message: `تم إرسال رمز التحقق مؤخراً. يمكنك طلب رمز جديد بعد ${retryAfter} ثانية.`
+          error: 'Validation Error',
+          message: 'يرجى اختيار كلمة مرور من 6 أحرف أو أرقام على الأقل لاستخدامها في الدخول مستقبلاً.'
         });
       }
 
       try {
+        const db = await getDb();
+
+        // Layer 3: Check account state BEFORE sending any SMS (0 wasted SMS!)
+        let existingCustomer: Record<string, any> | null = null;
+        const directSnap = await getDoc(doc(db, 'customers', digits));
+        if (directSnap.exists()) {
+          existingCustomer = directSnap.data() as Record<string, any>;
+        } else {
+          const qSnap = await getDocs(query(collection(db, 'customers'), where('phone', '==', digits), limit(1)));
+          if (!qSnap.empty) {
+            existingCustomer = qSnap.docs[0].data() as Record<string, any>;
+          }
+        }
+
+        if (mode === 'register' && existingCustomer && (existingCustomer.passwordHash || existingCustomer.password)) {
+          return res.status(409).json({
+            ok: false,
+            code: 'ALREADY_REGISTERED',
+            error: 'Account Exists',
+            message: 'هذا الرقم مسجل وموثّق لدينا مسبقاً. يرجى تسجيل الدخول مباشرة بكلمة المرور بدون الحاجة لرسالة تحقق.'
+          });
+        }
+
+        if (mode === 'reset' && !existingCustomer) {
+          return res.status(404).json({
+            ok: false,
+            code: 'ACCOUNT_NOT_FOUND',
+            error: 'Account Not Found',
+            message: 'لا يوجد حساب مسجل بهذا الرقم. يرجى اختيار (حساب جديد وتوثيق) لإنشاء حسابك.'
+          });
+        }
+
+        // Layer 4: Persistent Cross-Container SMS Rate Limits (Phone cooldown + Phone/day + IP/day + Global/day)
+        const quota = await checkPersistentSmsQuota(db, digits, clientIp);
+        if (!quota.allowed) {
+          return res.status(quota.status || 429).json({
+            ok: false,
+            error: 'SMS Guard Blocked',
+            retryAfter: quota.retryAfter,
+            message: quota.message
+          });
+        }
+
         const payload: Record<string, any> = {
           to: toE164SaudiPhone(digits),
           lang: 'ar'
         };
-        const configuredChannel = (process.env.TAWKED_VERIFY_CHANNEL || '').trim();
+        const configuredChannel = cleanEnv(process.env.TAWKED_VERIFY_CHANNEL);
         if (configuredChannel) {
           payload.channel = configuredChannel;
         }
@@ -671,17 +1042,20 @@ export default async function portalHandler(req: Request, res: Response) {
           });
         }
 
-        // Update cooldown & IP counter ONLY after Tawked accepted the OTP send
-        customerOtpPhoneCooldown.set(digits, now + OTP_RESEND_COOLDOWN_SEC * 1000);
-        const curIp = customerOtpIpWindow.get(clientIp);
-        if (curIp) curIp.count += 1;
+        // Persist SMS usage counters immediately across all Vercel containers
+        await recordPersistentSmsSend(db, digits, clientIp);
 
+        const pwdHash = hashPasswordScrypt(rawPassword);
+        const resolvedName = rawName || String(existingCustomer?.name || 'عميل كريم');
         const expiresAt = now + OTP_CHALLENGE_TTL_MS;
         const challengeToken = signCustomerToken({
           typ: 'otp_challenge',
+          mode,
           vid: String(verificationId),
           phone: digits,
-          name: rawName,
+          name: resolvedName,
+          city: rawCity || String(existingCustomer?.city || existingCustomer?.address || ''),
+          pwdHash,
           exp: expiresAt
         });
 
@@ -703,10 +1077,10 @@ export default async function portalHandler(req: Request, res: Response) {
     }
 
     // -----------------------------------------------------------------------
-    // 0.2 POST /api/customer-auth/resend — Resend OTP via Tawked Verify
+    // 0.2 POST /api/customer-auth/resend — Resend OTP (Protected by SMS Guard)
     // -----------------------------------------------------------------------
     if (subAction === 'resend' && req.method === 'POST') {
-      const apiKey = (process.env.TAWKED_API_KEY || '').trim();
+      const apiKey = cleanEnv(process.env.TAWKED_API_KEY);
       if (!apiKey) {
         return res.status(503).json({
           ok: false,
@@ -717,9 +1091,12 @@ export default async function portalHandler(req: Request, res: Response) {
 
       const challenge = verifyCustomerToken<{
         typ: string;
+        mode?: string;
         vid: string;
         phone: string;
         name: string;
+        city?: string;
+        pwdHash?: string;
         exp: number;
       }>(req.body?.challengeToken);
 
@@ -727,23 +1104,22 @@ export default async function portalHandler(req: Request, res: Response) {
         return res.status(400).json({
           ok: false,
           error: 'Invalid Challenge',
-          message: 'انتهت صلاحية جلسة التحقق. يرجى إدخال رقم الجوال وإعادة الطلب.'
-        });
-      }
-
-      const now = Date.now();
-      const cooldownUntil = customerOtpPhoneCooldown.get(challenge.phone) || 0;
-      if (cooldownUntil > now) {
-        const retryAfter = Math.ceil((cooldownUntil - now) / 1000);
-        return res.status(429).json({
-          ok: false,
-          error: 'Cooldown Active',
-          retryAfter,
-          message: `يرجى الانتظار ${retryAfter} ثانية قبل إعادة إرسال الرمز.`
+          message: 'انتهت صلاحية جلسة التحقق. يرجى إدخال بياناتك وإعادة الطلب.'
         });
       }
 
       try {
+        const db = await getDb();
+        const quota = await checkPersistentSmsQuota(db, challenge.phone, clientIp);
+        if (!quota.allowed) {
+          return res.status(quota.status || 429).json({
+            ok: false,
+            error: 'SMS Guard Blocked',
+            retryAfter: quota.retryAfter,
+            message: quota.message
+          });
+        }
+
         let verificationId = challenge.vid;
         let tawkedRes = await callTawkedVerifyApi(
           `/v1/verify/${encodeURIComponent(challenge.vid)}/resend`,
@@ -757,7 +1133,7 @@ export default async function portalHandler(req: Request, res: Response) {
             to: toE164SaudiPhone(challenge.phone),
             lang: 'ar'
           };
-          const configuredChannel = (process.env.TAWKED_VERIFY_CHANNEL || '').trim();
+          const configuredChannel = cleanEnv(process.env.TAWKED_VERIFY_CHANNEL);
           if (configuredChannel) payload.channel = configuredChannel;
 
           tawkedRes = await callTawkedVerifyApi('/v1/verify/start', payload, {
@@ -777,13 +1153,16 @@ export default async function portalHandler(req: Request, res: Response) {
           });
         }
 
-        customerOtpPhoneCooldown.set(challenge.phone, now + OTP_RESEND_COOLDOWN_SEC * 1000);
-        const expiresAt = now + OTP_CHALLENGE_TTL_MS;
+        await recordPersistentSmsSend(db, challenge.phone, clientIp);
+        const expiresAt = Date.now() + OTP_CHALLENGE_TTL_MS;
         const freshChallengeToken = signCustomerToken({
           typ: 'otp_challenge',
+          mode: challenge.mode || 'register',
           vid: verificationId,
           phone: challenge.phone,
           name: challenge.name,
+          city: challenge.city || '',
+          pwdHash: challenge.pwdHash || '',
           exp: expiresAt
         });
 
@@ -804,10 +1183,10 @@ export default async function portalHandler(req: Request, res: Response) {
     }
 
     // -----------------------------------------------------------------------
-    // 0.3 POST /api/customer-auth/check — Verify OTP & Issue Signed Customer Session
+    // 0.3 POST /api/customer-auth/check — Verify OTP, Save Password & Session
     // -----------------------------------------------------------------------
     if (subAction === 'check' && req.method === 'POST') {
-      const apiKey = (process.env.TAWKED_API_KEY || '').trim();
+      const apiKey = cleanEnv(process.env.TAWKED_API_KEY);
       if (!apiKey) {
         return res.status(503).json({
           ok: false,
@@ -818,9 +1197,12 @@ export default async function portalHandler(req: Request, res: Response) {
 
       const challenge = verifyCustomerToken<{
         typ: string;
+        mode?: string;
         vid: string;
         phone: string;
         name: string;
+        city?: string;
+        pwdHash?: string;
         exp: number;
       }>(req.body?.challengeToken);
 
@@ -880,7 +1262,6 @@ export default async function portalHandler(req: Request, res: Response) {
         }
 
         customerOtpVerifyAttempts.delete(challenge.vid);
-        customerOtpPhoneCooldown.delete(challenge.phone);
 
         // OTP verified by Tawked! Load or create customer account in Firestore via authenticated worker
         const db = await getDb();
@@ -913,16 +1294,21 @@ export default async function portalHandler(req: Request, res: Response) {
 
         if (existingData) {
           const updatedFields: Record<string, any> = {
-            name: challenge.name || existingData.name || 'عميل كريم',
+            name: (challenge.mode === 'register' && challenge.name) ? challenge.name : (existingData.name || challenge.name || 'عميل كريم'),
             phone: digits,
             customerPhone: digits,
+            address: challenge.city || existingData.address || '',
+            city: challenge.city || existingData.city || '',
             cars: existingCars,
             totalVisits,
-            authProvider: 'tawked_otp',
+            authProvider: 'tawked_otp_password',
             phoneVerified: true,
             lastLoginAt: nowIso,
             updatedAt: serverTimestamp()
           };
+          if (challenge.pwdHash) {
+            updatedFields.passwordHash = challenge.pwdHash;
+          }
           await updateDoc(doc(db, 'customers', customerDocId), updatedFields);
           finalProfile = { ...existingData, ...updatedFields, updatedAt: nowIso };
         } else {
@@ -932,14 +1318,16 @@ export default async function portalHandler(req: Request, res: Response) {
             phone: digits,
             customerPhone: digits,
             email: '',
-            address: '',
+            address: challenge.city || '',
+            city: challenge.city || '',
             status: 'regular',
             cars: [],
             removedCars: [],
             totalSpent: 0,
             totalVisits: 0,
-            authProvider: 'tawked_otp',
+            authProvider: 'tawked_otp_password',
             phoneVerified: true,
+            passwordHash: challenge.pwdHash || '',
             createdAt: nowIso,
             lastLoginAt: nowIso,
             updatedAt: nowIso
@@ -949,10 +1337,11 @@ export default async function portalHandler(req: Request, res: Response) {
 
           // Notify admin in background about the newly verified customer account
           sendTelegramAlert(
-            `👤 <b>تسجيل عميل جديد عبر رمز التحقق (Tawked OTP)</b>\n` +
+            `👤 <b>تسجيل وتوثيق عميل جديد (DR.FIX)</b>\n` +
             `━━━━━━━━━━━━━━━━━━\n` +
             `الاسم: <b>${escapeTelegramHtml(finalProfile.name)}</b>\n` +
             `الجوال: <code>${digits}</code>\n` +
+            (finalProfile.city ? `الحي/المدينة: ${escapeTelegramHtml(finalProfile.city)}\n` : '') +
             `━━━━━━━━━━━━━━━━━━`
           ).catch(() => {});
         }

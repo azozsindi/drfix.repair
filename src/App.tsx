@@ -1126,12 +1126,12 @@ const Navbar = ({
                 <Phone className="w-3.5 h-3.5" />
               </a>
               <a 
-                href={`https://wa.me/${(settings.whatsapp || '966546870807').replace(/\+/g, '')}`} 
+                href={`https://wa.me/${(settings.whatsapp || '966546870807').replace(/\+/g, '')}?text=${encodeURIComponent(lang === 'ar' ? 'السلام عليكم، لدي استفسار بخصوص خدمات DR.FIX' : 'Hello, I have an inquiry about DR.FIX services')}`} 
                 target="_blank" 
                 rel="noopener noreferrer" 
                 onClick={() => trackWhatsAppClick('header_whatsapp')}
                 className="p-2 rounded-full bg-white/5 border border-white/10 text-white hover:bg-brand-red hover:border-brand-red transition-all shadow-sm shrink-0 group"
-                title={lang === 'ar' ? 'واتساب' : 'WhatsApp'}
+                title={lang === 'ar' ? 'واتساب للاستفسارات' : 'WhatsApp Inquiries'}
               >
                 <MessageCircle className="w-3.5 h-3.5 text-brand-red group-hover:text-white transition-colors" />
               </a>
@@ -1209,7 +1209,7 @@ const Navbar = ({
                     <span>{lang === 'ar' ? 'اتصال هاتفي' : 'Phone Call'}</span>
                   </a>
                   <a 
-                    href={`https://wa.me/${(settings.whatsapp || '966546870807').replace(/\+/g, '')}`} 
+                    href={`https://wa.me/${(settings.whatsapp || '966546870807').replace(/\+/g, '')}?text=${encodeURIComponent(lang === 'ar' ? 'السلام عليكم، لدي استفسار بخصوص خدمات DR.FIX' : 'Hello, I have an inquiry about DR.FIX services')}`} 
                     target="_blank" 
                     rel="noopener noreferrer" 
                     onClick={() => {
@@ -1219,7 +1219,7 @@ const Navbar = ({
                     className="py-3 px-4 rounded-xl bg-white/5 border border-white/10 flex items-center justify-center gap-2 text-sm text-white hover:bg-white/10 hover:border-brand-red transition-colors group"
                   >
                     <MessageCircle className="w-4 h-4 text-brand-red" />
-                    <span>{lang === 'ar' ? 'واتساب' : 'WhatsApp'}</span>
+                    <span>{lang === 'ar' ? 'استفسار واتساب' : 'WhatsApp Inquiry'}</span>
                   </a>
                 </div>
 
@@ -1312,16 +1312,17 @@ const MobileQuickBar = ({ settings }: { settings: AppSettings }) => {
           </span>
         </button>
 
-        {/* WhatsApp Button */}
+        {/* WhatsApp Inquiry Button */}
         <a
-          href={`https://wa.me/${whatsappNumber}`}
+          href={`https://wa.me/${whatsappNumber}?text=${encodeURIComponent(lang === 'ar' ? 'السلام عليكم، لدي استفسار بخصوص خدمات DR.FIX' : 'Hello, I have an inquiry about DR.FIX services')}`}
           target="_blank"
           rel="noopener noreferrer"
           onClick={() => trackWhatsAppClick('mobile_quickbar_whatsapp')}
+          title={lang === 'ar' ? 'واتساب للاستفسارات فقط' : 'WhatsApp for inquiries only'}
           className="flex flex-col items-center justify-center py-1.5 px-1 rounded-xl bg-white/5 border border-white/10 text-white hover:bg-brand-red transition-all active:scale-95 group"
         >
           <MessageCircle className="w-5 h-5 mb-0.5 text-brand-red" />
-          <span className="text-[10px] whitespace-nowrap font-bold">{lang === 'ar' ? 'واتساب' : 'WhatsApp'}</span>
+          <span className="text-[10px] whitespace-nowrap font-bold">{lang === 'ar' ? 'استفسار' : 'Inquire'}</span>
         </a>
 
         {/* Call Button */}
@@ -1428,15 +1429,15 @@ const Hero = ({ settings }: { settings: AppSettings }) => {
                 <span className="truncate">{t.hero.ctaServices}</span>
               </a>
               <a 
-                href={`https://wa.me/${(settings.whatsapp || '966546870807').replace(/\+/g, '')}`} 
+                href={`https://wa.me/${(settings.whatsapp || '966546870807').replace(/\+/g, '')}?text=${encodeURIComponent(lang === 'ar' ? 'السلام عليكم، لدي استفسار بخصوص خدمات DR.FIX' : 'Hello, I have an inquiry about DR.FIX services')}`} 
                 target="_blank" 
                 rel="noopener noreferrer" 
                 onClick={() => trackWhatsAppClick('hero_whatsapp')}
                 className="min-w-0 px-3 sm:px-6 py-3 sm:py-4 bg-white/5 border border-white/10 rounded-xl font-bold flex items-center justify-center gap-2 text-xs sm:text-base hover:bg-white/10 hover:border-brand-red transition-all active:scale-95 cursor-pointer group text-white min-h-[48px]" 
-                title="واتساب"
+                title={lang === 'ar' ? 'واتساب للاستفسارات فقط' : 'WhatsApp for inquiries only'}
               >
                 <MessageCircle className="w-4 h-4 sm:w-5 sm:h-5 text-brand-red group-hover:scale-110 transition-transform shrink-0" />
-                <span className="truncate">{lang === 'ar' ? 'واتساب مباشر' : 'WhatsApp'}</span>
+                <span className="truncate">{lang === 'ar' ? 'استفسار واتساب' : 'WhatsApp Inquiry'}</span>
               </a>
             </div>
           </div>
@@ -2033,7 +2034,6 @@ const BookingForm = ({
   const [isLoading, setIsLoading] = useState(false);
   const [bookingError, setBookingError] = useState<string | null>(null);
   const [confirmedBookingId, setConfirmedBookingId] = useState<string | null>(null);
-  const [lastWhatsappUrl, setLastWhatsappUrl] = useState<string | null>(null);
   const [coords, setCoords] = useState<{ latitude: number; longitude: number } | null>(null);
   const [locating, setLocating] = useState(false);
   const [locationName, setLocationName] = useState('');
@@ -2044,12 +2044,31 @@ const BookingForm = ({
   const [selectedServiceDate, setSelectedServiceDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
   const [selectedTimeSlot, setSelectedTimeSlot] = useState<string>('');
   const [isImmediateBooking, setIsImmediateBooking] = useState<boolean>(false);
+
+  // Step 2: Inline Vehicle Registration & Saved Vehicle Selection States
+  const [selectedCarId, setSelectedCarId] = useState<string>('');
+  const [showInlineAddCar, setShowInlineAddCar] = useState<boolean>(false);
+  const [newCarMake, setNewCarMake] = useState<string>('');
+  const [newCarModel, setNewCarModel] = useState<string>('');
+  const [newCarYear, setNewCarYear] = useState<string>('');
+  const [newCarPlate, setNewCarPlate] = useState<string>('');
+  const [savingCar, setSavingCar] = useState<boolean>(false);
+  const [carFormError, setCarFormError] = useState<string | null>(null);
   
   const { t, lang } = useLanguage();
-  const { customer, setIsAuthOpen, setIsPortalOpen, addCar } = useCustomer();
+  const { customer, openAuthModal, setIsPortalOpen, addCar } = useCustomer();
   const { register, handleSubmit, reset, setValue, formState: { errors } } = useForm<BookingFormData>();
 
   const notifiedBookingIdsRef = React.useRef<Set<string>>(new Set());
+  const isAccountVerified = Boolean(customer && customer.phoneVerified !== false);
+  const savedCars = React.useMemo(() => (Array.isArray(customer?.cars) ? customer!.cars : []), [customer]);
+
+  const applySavedCarToForm = React.useCallback((car: { id: string; make: string; model: string; year: string; plateNumber?: string }) => {
+    setSelectedCarId(car.id);
+    setValue('carMake', car.make);
+    setValue('carModel', car.model);
+    setValue('carYear', car.year);
+  }, [setValue]);
 
   React.useEffect(() => {
     if (customer) {
@@ -2057,6 +2076,63 @@ const BookingForm = ({
       if (customer.phone) setValue('phone', customer.phone);
     }
   }, [customer, setValue]);
+
+  // Automatically select first saved vehicle whenever verified customer has saved cars
+  React.useEffect(() => {
+    if (!isAccountVerified || savedCars.length === 0) {
+      setSelectedCarId('');
+      return;
+    }
+    const stillExists = savedCars.find(c => c.id === selectedCarId);
+    if (!stillExists) {
+      applySavedCarToForm(savedCars[0]);
+    }
+  }, [isAccountVerified, savedCars, selectedCarId, applySavedCarToForm]);
+
+  const handleSaveInlineCar = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCarFormError(null);
+    const mk = newCarMake.trim();
+    const md = newCarModel.trim();
+    const yr = newCarYear.trim();
+    const pl = newCarPlate.trim();
+
+    if (!mk || !md || !yr) {
+      setCarFormError(
+        lang === 'ar'
+          ? 'يرجى إدخال ماركة السيارة والموديل وسنة الصنع.'
+          : 'Please enter car make, model, and year.'
+      );
+      return;
+    }
+
+    setSavingCar(true);
+    const ok = await addCar({
+      make: mk,
+      model: md,
+      year: yr,
+      plateNumber: pl
+    });
+    setSavingCar(false);
+
+    if (!ok) {
+      setCarFormError(
+        lang === 'ar'
+          ? 'تعذر حفظ السيارة حالياً. يرجى المحاولة مجدداً.'
+          : 'Could not save vehicle right now. Please try again.'
+      );
+      return;
+    }
+
+    setValue('carMake', mk);
+    setValue('carModel', md);
+    setValue('carYear', yr);
+    setNewCarMake('');
+    setNewCarModel('');
+    setNewCarYear('');
+    setNewCarPlate('');
+    setShowInlineAddCar(false);
+  };
 
   React.useEffect(() => {
     const handlePrefill = (e: any) => {
@@ -2091,14 +2167,14 @@ const BookingForm = ({
   };
 
   React.useEffect(() => {
-    if (selectedService) {
+    if (customer && selectedService) {
       const key = normalizeServiceType(selectedService);
       setValue('serviceType', key);
       if (selectedService.includes('عرض:') || selectedService.includes('باقة')) {
         setValue('description', `طلب الاستفادة من ${selectedService}`);
       }
     }
-  }, [selectedService, setValue]);
+  }, [customer, selectedService, setValue]);
 
   // Reverse geocode lat/long to readable Saudi district or city name
   const reverseGeocode = async (lat: number, lon: number) => {
@@ -2224,7 +2300,36 @@ const BookingForm = ({
   const onSubmit = async (data: BookingFormData) => {
     if (isLoading) return;
 
-    const rawPhone = data.phone || customer?.phone || '';
+    if (!customer || customer.phoneVerified === false) {
+      setBookingError(
+        lang === 'ar'
+          ? 'يرجى تسجيل الدخول وتوثيق حسابك برقم الجوال أولاً قبل حجز الموعد.'
+          : 'Please sign in and verify your mobile account first before booking.'
+      );
+      openAuthModal('register');
+      return;
+    }
+
+    if (!savedCars.length) {
+      setBookingError(
+        lang === 'ar'
+          ? 'يرجى إضافة سيارتك في حسابك أولاً ثم اختيارها لإتمام حجز الموعد.'
+          : 'Please add your vehicle to your account first before booking.'
+      );
+      return;
+    }
+
+    const chosenCar = savedCars.find(c => c.id === selectedCarId) || savedCars[0];
+    if (!chosenCar) {
+      setBookingError(
+        lang === 'ar'
+          ? 'يرجى اختيار سيارتك المسجلة أولاً.'
+          : 'Please select one of your registered vehicles first.'
+      );
+      return;
+    }
+
+    const rawPhone = customer.phone || data.phone || '';
     const cleanPhone = unifySaudiPhone(normalizeCredentialsInput(rawPhone)) || normalizeCredentialsInput(rawPhone);
 
     // Validate phone number
@@ -2261,14 +2366,14 @@ const BookingForm = ({
 
     try {
       // 1. Write strictly to Firebase Firestore first
-      const resolvedCustomerId = customer?.id || customer?.googleUid || `cust_${cleanPhone.replace(/\D/g, '') || Date.now()}`;
-      const resolvedCustomerName = customer?.name || data.customerName?.trim() || 'عميل كريم';
-      const resolvedCustomerEmail = customer?.email || '';
-      const resolvedGoogleUid = customer?.googleUid || '';
-      const normalizedMake = cleanCarMake(data.carMake, data.carModel);
-      const normalizedYear = cleanCarYear(data.carYear, data.carModel) || (data.carYear || '').toString().trim() || new Date().getFullYear().toString();
-      const normalizedPlate = ((data as any).plateNumber || '').trim();
-      const normalizedModel = cleanCarModel(normalizedMake, data.carModel.trim(), normalizedYear);
+      const resolvedCustomerId = customer.id || customer.googleUid || cleanPhone;
+      const resolvedCustomerName = data.customerName?.trim() || customer.name || 'عميل كريم';
+      const resolvedCustomerEmail = customer.email || '';
+      const resolvedGoogleUid = customer.googleUid || '';
+      const normalizedMake = cleanCarMake(chosenCar.make || data.carMake, chosenCar.model || data.carModel);
+      const normalizedYear = cleanCarYear(chosenCar.year || data.carYear, chosenCar.model || data.carModel) || (chosenCar.year || data.carYear || '').toString().trim() || new Date().getFullYear().toString();
+      const normalizedPlate = (chosenCar.plateNumber || (data as any).plateNumber || '').trim();
+      const normalizedModel = cleanCarModel(normalizedMake, (chosenCar.model || data.carModel || '').trim(), normalizedYear);
 
       const bookingDocData = {
         bookingId: uniqueBookingId,
@@ -2278,7 +2383,7 @@ const BookingForm = ({
         customerPhone: cleanPhone,
         customerName: resolvedCustomerName,
         carMake: normalizedMake,
-        carModel: normalizedModel || data.carModel.trim(),
+        carModel: normalizedModel || (chosenCar.model || '').trim(),
         carYear: normalizedYear,
         plateNumber: normalizedPlate,
         serviceType: serviceTitle,
@@ -2294,73 +2399,15 @@ const BookingForm = ({
         isImmediate: isImmediateBooking
       };
 
-      const targetPhone = (settings?.whatsapp || '966546870807').replace(/[^0-9]/g, '');
-      const slotLabelAr = isImmediateBooking
-        ? '⚡ خدمة فورية عاجلة'
-        : (selectedTimeSlot ? `${selectedServiceDate} (${selectedTimeSlot})` : selectedServiceDate);
-      const slotLabelEn = isImmediateBooking
-        ? '⚡ Urgent / Immediate Service'
-        : (selectedTimeSlot ? `${selectedServiceDate} (${selectedTimeSlot})` : selectedServiceDate);
-
-      const messageText = lang === 'ar' ? (
-        `*طلب حجز صيانة من موقع DR.FIX*\n` +
-        `🔖 *رقم الحجز:* ${uniqueBookingId}\n\n` +
-        (data.customerName?.trim() ? `*اسم العميل:* ${data.customerName.trim()}\n` : '') +
-        `*ماركة السيارة:* ${data.carMake}\n` +
-        `*موديل السيارة:* ${data.carModel}\n` +
-        `*سنة الصنع:* ${data.carYear}\n` +
-        `*نوع الخدمة:* ${serviceTitle}\n` +
-        `*الموعد المطلوب:* ${slotLabelAr}\n` +
-        `*وصف المشكلة:* ${data.description}\n` +
-        `*رقم الجوال:* ${cleanPhone}\n` +
-        (coords ? `*الموقع الجغرافي:* https://www.google.com/maps?q=${coords.latitude},${coords.longitude}` : (locationName.trim() ? `*الموقع/الحي:* ${locationName.trim()}` : `*المدينة:* جدة`))
-      ) : (
-        `*Service Booking Request from DR.FIX*\n` +
-        `🔖 *Booking ID:* ${uniqueBookingId}\n\n` +
-        (data.customerName?.trim() ? `*Customer Name:* ${data.customerName.trim()}\n` : '') +
-        `*Car Make:* ${data.carMake}\n` +
-        `*Car Model:* ${data.carModel}\n` +
-        `*Year:* ${data.carYear}\n` +
-        `*Service:* ${serviceTitle}\n` +
-        `*Preferred Time:* ${slotLabelEn}\n` +
-        `*Issue:* ${data.description}\n` +
-        `*Phone:* ${cleanPhone}\n` +
-        (coords ? `*Location:* https://www.google.com/maps?q=${coords.latitude},${coords.longitude}` : (locationName.trim() ? `*Location/District:* ${locationName.trim()}` : `*City:* Jeddah`))
-      );
-      const whatsappUrl = `https://api.whatsapp.com/send?phone=${targetPhone}&text=${encodeURIComponent(messageText)}`;
-
-      const redirectToWhatsAppNow = (url: string) => {
-        setLastWhatsappUrl(url);
-        try {
-          trackWhatsAppClick('booking_auto_redirect');
-        } catch {}
-        try {
-          if (window.self === window.top) {
-            window.location.href = url;
-          } else {
-            const link = document.createElement('a');
-            link.href = url;
-            link.target = '_blank';
-            link.rel = 'noopener noreferrer';
-            document.body.appendChild(link);
-            link.click();
-            document.body.removeChild(link);
-          }
-        } catch {
-          window.location.href = url;
-        }
-      };
-
       // Prevent duplicate rapid bookings within 45 seconds for same phone & car without unauthenticated Firestore queries
       const nowMs = Date.now();
-      const submissionKey = `drfix_booking_${cleanPhone}_${(normalizedModel || data.carModel).trim().toLowerCase()}`;
+      const submissionKey = `drfix_booking_${cleanPhone}_${(bookingDocData.carModel || '').trim().toLowerCase()}`;
       try {
         const lastSubmitted = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(submissionKey) : null;
         if (lastSubmitted && (nowMs - Number(lastSubmitted)) < 45000) {
           console.warn('[Website Booking]: Duplicate booking prevented within 45s cooldown.');
           setIsLoading(false);
           setIsSubmitted(true);
-          redirectToWhatsAppNow(whatsappUrl);
           return;
         }
         if (typeof sessionStorage !== 'undefined') {
@@ -2371,16 +2418,6 @@ const BookingForm = ({
       }
 
       await addDoc(collection(db, 'maintenance'), bookingDocData);
-
-      // Save newly booked car to logged-in customer's account in background (non-blocking)
-      if (customer?.id && normalizedMake) {
-        addCar({
-          make: normalizedMake,
-          model: normalizedModel || data.carModel.trim(),
-          year: normalizedYear,
-          plateNumber: normalizedPlate
-        }).catch(() => {});
-      }
 
       setConfirmedBookingId(uniqueBookingId);
 
@@ -2403,7 +2440,7 @@ const BookingForm = ({
               carMake: bookingDocData.carMake,
               carModelShort: bookingDocData.carModel,
               carYear: bookingDocData.carYear,
-              carModel: `${data.carMake.trim()} ${data.carModel.trim()} (${data.carYear.trim()})`,
+              carModel: `${bookingDocData.carMake} ${bookingDocData.carModel} (${bookingDocData.carYear})`,
               serviceType: serviceTitle,
               notes: data.description.trim(),
               location: locationName || 'جدة',
@@ -2448,7 +2485,7 @@ const BookingForm = ({
 
         const safeBkId = escapeTelegramHtml(uniqueBookingId);
         const safePhone = escapeTelegramHtml(cleanPhone);
-        const safeCar = escapeTelegramHtml(`${data.carMake} ${data.carModel} (${data.carYear})`);
+        const safeCar = escapeTelegramHtml(`${bookingDocData.carMake} ${bookingDocData.carModel} (${bookingDocData.carYear})`);
         const safeService = escapeTelegramHtml(serviceTitle);
         const safeLoc = escapeTelegramHtml(locationName || 'جدة');
         const safeDesc = data.description ? escapeTelegramHtml(data.description) : 'بدون تفاصيل إضافية';
@@ -2506,7 +2543,7 @@ const BookingForm = ({
             event_category: 'Service Booking',
             event_label: serviceTitle,
             booking_id: uniqueBookingId,
-            car: `${data.carMake} ${data.carModel}`,
+            car: `${bookingDocData.carMake} ${bookingDocData.carModel}`,
             service: serviceTitle
           });
         }
@@ -2514,16 +2551,17 @@ const BookingForm = ({
         console.warn('GTM / GA4 event tracking notice:', gtagErr);
       }
 
-      // 3. Immediately Redirect Customer to WhatsApp with Pre-filled Booking Details
+      // 3. Complete booking directly inside the customer's account (no WhatsApp redirect)
       setIsLoading(false);
       setIsSubmitted(true);
-      reset();
+      reset({
+        customerName: customer.name || '',
+        phone: customer.phone || ''
+      });
       setCoords(null);
       setLocationName('');
       setLocationError(null);
       setShowLocationHelp(false);
-
-      redirectToWhatsAppNow(whatsappUrl);
 
     } catch (dbError) {
       console.error('Failed to write booking to Firebase:', dbError);
@@ -2588,96 +2626,328 @@ const BookingForm = ({
             </div>
           )}
 
-          <form onSubmit={handleSubmit(onSubmit)} className="space-y-6 md:space-y-8 animate-fadeIn">
-            {/* Customer Account Quick-Pick Bar or Optional OTP Sign-In */}
-            {customer ? (
-              <div className="p-3.5 sm:p-4 rounded-2xl bg-white/[0.04] border border-brand-red/30 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-white">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span>{lang === 'ar' ? `مرحباً ${customer.name} — بياناتك جاهزة تلقائياً` : `Welcome ${customer.name} — profile prefilled`}</span>
+          {/* 3-Step Booking Progress Indicator */}
+          <div className="mb-6 sm:mb-8 grid grid-cols-3 gap-2 sm:gap-3">
+            {[
+              {
+                num: 1,
+                title: lang === 'ar' ? 'توثيق الحساب' : 'Verify Account',
+                done: isAccountVerified,
+                active: !isAccountVerified
+              },
+              {
+                num: 2,
+                title: lang === 'ar' ? 'إضافة سيارتك' : 'Add Vehicle',
+                done: isAccountVerified && savedCars.length > 0,
+                active: isAccountVerified && savedCars.length === 0
+              },
+              {
+                num: 3,
+                title: lang === 'ar' ? 'حجز الموعد' : 'Book Slot',
+                done: false,
+                active: isAccountVerified && savedCars.length > 0
+              }
+            ].map((st) => (
+              <div
+                key={st.num}
+                className={cn(
+                  "p-2.5 sm:p-3 rounded-xl border flex items-center justify-center gap-2 text-xs font-bold transition-all",
+                  st.done
+                    ? "bg-emerald-500/10 border-emerald-500/35 text-emerald-300"
+                    : st.active
+                    ? "bg-brand-red/15 border-brand-red/50 text-white shadow-sm shadow-brand-red/15"
+                    : "bg-white/[0.02] border-white/10 text-gray-500"
+                )}
+              >
+                <span
+                  className={cn(
+                    "w-5 h-5 sm:w-6 sm:h-6 rounded-full flex items-center justify-center text-[11px] font-black shrink-0",
+                    st.done
+                      ? "bg-emerald-500 text-white"
+                      : st.active
+                      ? "bg-brand-red text-white"
+                      : "bg-white/10 text-gray-400"
+                  )}
+                >
+                  {st.done ? '✓' : st.num}
+                </span>
+                <span className="truncate">{st.title}</span>
+              </div>
+            ))}
+          </div>
+
+          {!isAccountVerified ? (
+            <div className="py-6 sm:py-10 px-4 sm:px-8 rounded-2xl bg-white/[0.03] border border-brand-red/30 text-center space-y-5 animate-fadeIn">
+              <div className="w-16 h-16 mx-auto rounded-2xl bg-brand-red/15 border border-brand-red/35 flex items-center justify-center text-brand-red shadow-lg shadow-brand-red/15">
+                <User className="w-8 h-8" />
+              </div>
+
+              <div className="space-y-2 max-w-md mx-auto">
+                <span className="inline-block text-[11px] font-black text-brand-red tracking-wide">
+                  {lang === 'ar' ? 'الخطوة 1 من 3' : 'Step 1 of 3'}
+                </span>
+                <h3 className="text-xl sm:text-2xl font-display font-black text-white">
+                  {lang === 'ar'
+                    ? 'وثّق حسابك أولاً لتتمكن من الحجز'
+                    : 'Verify Your Account First to Book'}
+                </h3>
+                <p className="text-xs sm:text-sm text-gray-300 leading-relaxed">
+                  {lang === 'ar'
+                    ? 'أنشئ حسابك ووثّق رقم جوالك لمرة واحدة فقط (ثم ادخل بكلمة المرور مستقبلاً)، بعدها أضف سيارتك واحجز موعدك مباشرة.'
+                    : 'Create and verify your account once with SMS, then sign in with your password anytime to add your vehicle and book appointments.'}
+                </p>
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => openAuthModal('register')}
+                  className="w-full sm:w-auto px-6 py-3.5 bg-brand-red hover:bg-red-700 text-white font-display font-black rounded-xl red-glow-hover transition-all text-sm sm:text-base flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-brand-red/25 active:scale-95"
+                >
+                  <CheckCircle2 className="w-5 h-5 shrink-0" />
+                  <span>{lang === 'ar' ? 'إنشاء وتوثيق حساب جديد' : 'Create & Verify Account'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openAuthModal('login')}
+                  className="w-full sm:w-auto px-6 py-3.5 bg-white/10 hover:bg-white/15 border border-white/15 text-white font-display font-bold rounded-xl transition-all text-sm sm:text-base flex items-center justify-center gap-2 cursor-pointer active:scale-95"
+                >
+                  <User className="w-4 h-4 shrink-0" />
+                  <span>{lang === 'ar' ? 'تسجيل الدخول (لدي حساب)' : 'Sign In (Existing Account)'}</span>
+                </button>
+              </div>
+
+              <div className="pt-4 border-t border-white/10 flex flex-col sm:flex-row items-center justify-center gap-2 text-xs text-gray-400">
+                <span>
+                  {lang === 'ar' ? 'لديك استفسار فقط قبل الحجز؟' : 'Have a quick question before booking?'}
+                </span>
+                <a
+                  href={`https://wa.me/${(settings?.whatsapp || '966546870807').replace(/\+/g, '').replace(/[^0-9]/g, '')}?text=${encodeURIComponent(lang === 'ar' ? 'السلام عليكم، لدي استفسار بخصوص خدمات DR.FIX' : 'Hello, I have an inquiry about DR.FIX services')}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => trackWhatsAppClick('booking_gate_inquiry_whatsapp')}
+                  className="inline-flex items-center gap-1.5 text-emerald-400 hover:text-emerald-300 font-bold transition-colors"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>{lang === 'ar' ? 'تواصل عبر واتساب للاستفسارات فقط' : 'WhatsApp for Inquiries Only'}</span>
+                </a>
+              </div>
+            </div>
+          ) : savedCars.length === 0 ? (
+            <div className="py-6 sm:py-8 px-4 sm:px-8 rounded-2xl bg-white/[0.03] border border-brand-red/30 space-y-5 animate-fadeIn">
+              <div className="text-center space-y-2 max-w-md mx-auto">
+                <div className="w-14 h-14 mx-auto rounded-2xl bg-brand-red/15 border border-brand-red/35 flex items-center justify-center text-brand-red">
+                  <Car className="w-7 h-7" />
+                </div>
+                <span className="inline-block text-[11px] font-black text-brand-red tracking-wide">
+                  {lang === 'ar' ? 'الخطوة 2 من 3 — حسابك موثّق بنجاح ✓' : 'Step 2 of 3 — Account Verified ✓'}
+                </span>
+                <h3 className="text-xl sm:text-2xl font-display font-black text-white">
+                  {lang === 'ar' ? 'أضف سيارتك أولاً لحجز الموعد' : 'Add Your Vehicle First to Book'}
+                </h3>
+                <p className="text-xs sm:text-sm text-gray-300 leading-relaxed">
+                  {lang === 'ar'
+                    ? `مرحباً ${customer?.name}، أضف بيانات سيارتك في حسابك الآن ليتم ربط جميع مواعيدك وتقارير الفحص بها.`
+                    : `Welcome ${customer?.name}, add your vehicle details to your account to unlock appointment booking.`}
+                </p>
+              </div>
+
+              {carFormError && (
+                <div className="p-3.5 rounded-xl bg-red-500/15 border border-red-500/35 text-xs text-red-300 text-center font-bold">
+                  {carFormError}
+                </div>
+              )}
+
+              <form onSubmit={handleSaveInlineCar} className="space-y-4 max-w-2xl mx-auto">
+                <div className="grid sm:grid-cols-2 gap-3.5">
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-gray-300 block">{t.booking.carMake} *</label>
+                    <input
+                      type="text"
+                      required
+                      value={newCarMake}
+                      onChange={(e) => setNewCarMake(e.target.value)}
+                      placeholder={t.booking.carMakePlaceholder}
+                      className="w-full min-h-[46px] bg-white/5 border border-white/15 rounded-xl px-4 py-2.5 text-sm text-white focus:border-brand-red focus:outline-none"
+                    />
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setIsPortalOpen(true)}
-                    className="text-xs font-bold text-brand-red hover:text-red-400 transition-colors cursor-pointer"
-                  >
-                    {lang === 'ar' ? 'فتح حسابي وسياراتي' : 'My Account & Cars'}
-                  </button>
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-gray-300 block">{t.booking.carModel} *</label>
+                    <input
+                      type="text"
+                      required
+                      value={newCarModel}
+                      onChange={(e) => setNewCarModel(e.target.value)}
+                      placeholder={t.booking.carModelPlaceholder}
+                      className="w-full min-h-[46px] bg-white/5 border border-white/15 rounded-xl px-4 py-2.5 text-sm text-white focus:border-brand-red focus:outline-none"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-gray-300 block">{t.booking.carYear} *</label>
+                    <input
+                      type="text"
+                      required
+                      inputMode="numeric"
+                      value={newCarYear}
+                      onChange={(e) => setNewCarYear(e.target.value)}
+                      placeholder={t.booking.carYearPlaceholder}
+                      className="w-full min-h-[46px] bg-white/5 border border-white/15 rounded-xl px-4 py-2.5 text-sm text-white focus:border-brand-red focus:outline-none"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-gray-300 block">
+                      {lang === 'ar' ? 'رقم اللوحة (اختياري)' : 'Plate Number (Optional)'}
+                    </label>
+                    <input
+                      type="text"
+                      value={newCarPlate}
+                      onChange={(e) => setNewCarPlate(e.target.value)}
+                      placeholder={lang === 'ar' ? 'مثال: أ ب ج 1234' : 'e.g. ABC 1234'}
+                      className="w-full min-h-[46px] bg-white/5 border border-white/15 rounded-xl px-4 py-2.5 text-sm text-white focus:border-brand-red focus:outline-none"
+                    />
+                  </div>
                 </div>
 
-                {Array.isArray(customer.cars) && customer.cars.length > 0 && (
-                  <div className="space-y-1.5">
-                    <span className="text-[11px] text-gray-400 block">
-                      {lang === 'ar' ? 'اختر إحدى سياراتك المحفوظة للتعبئة السريعة:' : 'Tap a saved vehicle to autofill:'}
-                    </span>
-                    <div className="flex flex-wrap gap-2">
-                      {customer.cars.map((car) => (
-                        <button
-                          key={car.id}
-                          type="button"
-                          onClick={() => {
-                            setValue('carMake', car.make);
-                            setValue('carModel', car.model);
-                            setValue('carYear', car.year);
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/60 hover:bg-brand-red/20 border border-white/15 hover:border-brand-red/50 text-xs text-white font-bold transition-all cursor-pointer"
-                        >
-                          <Car className="w-3.5 h-3.5 text-brand-red shrink-0" />
-                          <span>{car.make} {car.model} {car.year}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="p-3 sm:p-3.5 rounded-2xl bg-white/[0.03] border border-white/10 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs text-gray-300">
-                  <User className="w-4 h-4 text-brand-red shrink-0" />
+                <button
+                  type="submit"
+                  disabled={savingCar}
+                  className="w-full py-4 bg-brand-red hover:bg-red-700 text-white font-display font-black rounded-xl red-glow-hover transition-all text-base flex items-center justify-center gap-2.5 cursor-pointer shadow-lg shadow-brand-red/25 disabled:opacity-50"
+                >
+                  <Car className="w-5 h-5 shrink-0" />
                   <span>
-                    {lang === 'ar'
-                      ? 'تقدر تحجز مباشرة، أو تسجل دخول برقم جوالك لحفظ سياراتك ومتابعة طلباتك'
-                      : 'Book as guest or sign in with your mobile to save your cars & history'}
+                    {savingCar
+                      ? (lang === 'ar' ? 'جاري حفظ السيارة...' : 'Saving vehicle...')
+                      : (lang === 'ar' ? 'حفظ سيارتي والانتقال لحجز الموعد' : 'Save Vehicle & Continue to Booking')}
                   </span>
+                </button>
+              </form>
+            </div>
+          ) : (
+          <form onSubmit={handleSubmit(onSubmit)} className="space-y-6 md:space-y-8 animate-fadeIn">
+            {/* Step 3: Verified Account & Registered Vehicle Selection */}
+            <div className="p-4 sm:p-5 rounded-2xl bg-white/[0.04] border border-brand-red/30 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-white">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>{lang === 'ar' ? `مرحباً ${customer!.name} — حسابك موثّق وجاهز للحجز` : `Welcome ${customer!.name} — verified & ready to book`}</span>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setIsAuthOpen(true)}
-                  className="px-3 py-1.5 rounded-xl bg-brand-red/15 hover:bg-brand-red border border-brand-red/40 text-white text-xs font-bold transition-all cursor-pointer shrink-0"
+                  onClick={() => setIsPortalOpen(true)}
+                  className="text-xs font-bold text-brand-red hover:text-red-400 transition-colors cursor-pointer"
                 >
-                  {lang === 'ar' ? 'تسجيل دخول برمز التحقق' : 'Sign In with OTP'}
+                  {lang === 'ar' ? 'فتح حسابي وسياراتي' : 'My Account & Cars'}
                 </button>
               </div>
-            )}
 
-            <div className="grid sm:grid-cols-2 md:grid-cols-3 gap-3.5 sm:gap-4 md:gap-6">
               <div className="space-y-2">
-                <label className="text-xs md:text-sm font-display font-bold text-gray-400 uppercase tracking-wider">{t.booking.carMake}</label>
-                <input 
-                  {...register('carMake', { required: true })}
-                  placeholder={t.booking.carMakePlaceholder}
-                  autoComplete="organization"
-                  className="w-full min-h-[48px] bg-white/5 border border-white/10 rounded-xl px-3.5 sm:px-4 py-3 focus:border-brand-red focus:outline-none transition-all text-sm md:text-base text-white"
-                />
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-gray-300">
+                    {lang === 'ar' ? 'اختر سيارتك المسجلة لهذا الموعد *' : 'Select your registered vehicle *'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowInlineAddCar(v => !v);
+                      setCarFormError(null);
+                    }}
+                    className="text-xs font-bold text-brand-red hover:text-red-400 transition-colors cursor-pointer"
+                  >
+                    {showInlineAddCar
+                      ? (lang === 'ar' ? 'إغلاق إضافة السيارة' : 'Close')
+                      : (lang === 'ar' ? '+ إضافة سيارة جديدة' : '+ Add another vehicle')}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {savedCars.map((car) => {
+                    const isSelected = selectedCarId === car.id;
+                    return (
+                      <button
+                        key={car.id}
+                        type="button"
+                        onClick={() => applySavedCarToForm(car)}
+                        className={cn(
+                          "p-3 rounded-xl border text-start transition-all cursor-pointer flex items-center justify-between gap-2",
+                          isSelected
+                            ? "bg-brand-red/20 border-brand-red text-white shadow-md shadow-brand-red/15"
+                            : "bg-black/50 border-white/15 hover:border-white/35 text-gray-300"
+                        )}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <Car className={cn("w-4 h-4 shrink-0", isSelected ? "text-brand-red" : "text-gray-400")} />
+                          <div className="min-w-0">
+                            <p className="text-xs sm:text-sm font-bold text-white truncate">
+                              {car.make} {car.model} ({car.year})
+                            </p>
+                            {car.plateNumber && (
+                              <p className="text-[11px] text-gray-400 truncate">{car.plateNumber}</p>
+                            )}
+                          </div>
+                        </div>
+                        {isSelected && <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Hidden registered inputs synced to chosen vehicle */}
+                <input type="hidden" {...register('carMake')} />
+                <input type="hidden" {...register('carModel')} />
+                <input type="hidden" {...register('carYear')} />
               </div>
-              <div className="space-y-2">
-                <label className="text-xs md:text-sm font-display font-bold text-gray-400 uppercase tracking-wider">{t.booking.carModel}</label>
-                <input 
-                  {...register('carModel', { required: true })}
-                  placeholder={t.booking.carModelPlaceholder}
-                  autoComplete="model"
-                  className="w-full min-h-[48px] bg-white/5 border border-white/10 rounded-xl px-3.5 sm:px-4 py-3 focus:border-brand-red focus:outline-none transition-all text-sm md:text-base text-white"
-                />
-              </div>
-              <div className="space-y-2">
-                <label className="text-xs md:text-sm font-display font-bold text-gray-400 uppercase tracking-wider">{t.booking.carYear}</label>
-                <input 
-                  {...register('carYear', { required: true })}
-                  placeholder={t.booking.carYearPlaceholder}
-                  className="w-full min-h-[48px] bg-white/5 border border-white/10 rounded-xl px-3.5 sm:px-4 py-3 focus:border-brand-red focus:outline-none transition-all text-sm md:text-base text-white"
-                />
-              </div>
+
+              {showInlineAddCar && (
+                <div className="p-3.5 rounded-xl bg-black/60 border border-white/15 space-y-3">
+                  <p className="text-xs font-bold text-white">
+                    {lang === 'ar' ? 'إضافة سيارة جديدة إلى حسابك' : 'Add a new vehicle to your account'}
+                  </p>
+                  {carFormError && (
+                    <p className="text-xs text-red-400 font-bold">{carFormError}</p>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <input
+                      type="text"
+                      value={newCarMake}
+                      onChange={(e) => setNewCarMake(e.target.value)}
+                      placeholder={t.booking.carMakePlaceholder}
+                      className="w-full min-h-[42px] bg-white/5 border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:border-brand-red focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={newCarModel}
+                      onChange={(e) => setNewCarModel(e.target.value)}
+                      placeholder={t.booking.carModelPlaceholder}
+                      className="w-full min-h-[42px] bg-white/5 border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:border-brand-red focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={newCarYear}
+                      onChange={(e) => setNewCarYear(e.target.value)}
+                      placeholder={t.booking.carYearPlaceholder}
+                      className="w-full min-h-[42px] bg-white/5 border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:border-brand-red focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={newCarPlate}
+                      onChange={(e) => setNewCarPlate(e.target.value)}
+                      placeholder={lang === 'ar' ? 'رقم اللوحة (اختياري)' : 'Plate (Optional)'}
+                      className="w-full min-h-[42px] bg-white/5 border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:border-brand-red focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={savingCar}
+                    onClick={handleSaveInlineCar}
+                    className="px-4 py-2 rounded-xl bg-brand-red hover:bg-red-700 text-white text-xs font-black cursor-pointer disabled:opacity-50"
+                  >
+                    {savingCar
+                      ? (lang === 'ar' ? 'جاري الحفظ...' : 'Saving...')
+                      : (lang === 'ar' ? 'حفظ السيارة واختيارها' : 'Save & Select Vehicle')}
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="space-y-2">
@@ -2766,19 +3036,28 @@ const BookingForm = ({
                 <label className="text-xs md:text-sm font-display font-bold text-gray-400 uppercase tracking-wider">{t.booking.customerName}</label>
                 <input 
                   {...register('customerName')}
+                  defaultValue={customer.name || ''}
                   placeholder={t.booking.customerNamePlaceholder}
                   autoComplete="name"
                   className="w-full min-h-[48px] bg-white/5 border border-white/10 rounded-xl px-3.5 sm:px-4 py-3 focus:border-brand-red focus:outline-none transition-all text-sm md:text-base text-white"
                 />
               </div>
               <div className="space-y-2">
-                <label className="text-xs md:text-sm font-display font-bold text-gray-400 uppercase tracking-wider">{t.booking.phone}</label>
+                <label className="text-xs md:text-sm font-display font-bold text-gray-400 uppercase tracking-wider flex items-center justify-between">
+                  <span>{t.booking.phone}</span>
+                  <span className="text-[10px] text-emerald-400 font-bold normal-case">
+                    {lang === 'ar' ? 'موثّق بحسابك' : 'Verified'}
+                  </span>
+                </label>
                 <input 
                   {...register('phone', { required: true })}
                   type="tel"
+                  readOnly
+                  defaultValue={customer.phone || ''}
                   placeholder={t.booking.phonePlaceholder}
                   autoComplete="tel"
-                  className="w-full min-h-[48px] bg-white/5 border border-white/10 rounded-xl px-3.5 sm:px-4 py-3 focus:border-brand-red focus:outline-none transition-all text-sm md:text-base text-white"
+                  dir="ltr"
+                  className="w-full min-h-[48px] bg-white/[0.03] border border-emerald-500/30 rounded-xl px-3.5 sm:px-4 py-3 text-sm md:text-base text-gray-200 font-mono cursor-not-allowed"
                 />
               </div>
             </div>
@@ -2792,6 +3071,7 @@ const BookingForm = ({
               <CheckCircle2 className="w-5 h-5 md:w-6 md:h-6" />
             </button>
           </form>
+          )}
 
           <AnimatePresence>
             {isLoading && (
@@ -2840,22 +3120,21 @@ const BookingForm = ({
                 <p className="text-gray-300 text-base max-w-md">{t.booking.successDesc}</p>
                 <p className="text-xs text-gray-400 mt-3">
                   {lang === 'ar'
-                    ? 'جاري تحويلك مباشرة إلى واتساب لإرسال تفاصيل طلبك...'
-                    : 'Redirecting you directly to WhatsApp with your booking details...'}
+                    ? 'يمكنك الآن متابعة حالة حجزك والتقرير المصور من داخل حسابك الشخصي مباشرة.'
+                    : 'You can now track your booking status and visual inspection reports directly inside your account.'}
                 </p>
                 <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-                  <a
-                    href={
-                      lastWhatsappUrl ||
-                      `https://api.whatsapp.com/send?phone=${(settings?.whatsapp || '966546870807').replace(/\+/g, '').replace(/[^0-9]/g, '')}&text=${encodeURIComponent(lang === 'ar' ? `السلام عليكم، حجزت صيانة سيارة عبر الموقع برقم #${confirmedBookingId || ''}` : `Hello, I booked a car service appointment #${confirmedBookingId || ''}`)}`
-                    }
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-6 py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-sm flex items-center gap-2 shadow-lg shadow-emerald-600/25 cursor-pointer transition-all active:scale-95"
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsSubmitted(false);
+                      setIsPortalOpen(true);
+                    }}
+                    className="px-6 py-3.5 bg-brand-red hover:bg-red-700 text-white rounded-xl font-bold text-sm flex items-center gap-2 shadow-lg shadow-brand-red/25 cursor-pointer transition-all active:scale-95"
                   >
-                    <MessageCircle className="w-4 h-4" />
-                    <span>{lang === 'ar' ? 'فتح واتساب الآن' : 'Open WhatsApp Now'}</span>
-                  </a>
+                    <User className="w-4 h-4" />
+                    <span>{lang === 'ar' ? 'متابعة طلبي من حسابي' : 'Track Order in My Account'}</span>
+                  </button>
                   <Link
                     to="/"
                     onClick={() => setIsSubmitted(false)}
@@ -3136,21 +3415,21 @@ const Footer = React.memo(({ settings, isAdmin, visitorCount }: { settings: AppS
             </motion.a>
           )}
 
-          {/* WhatsApp */}
+          {/* WhatsApp (Inquiries Only) */}
           {(settings.whatsapp || DEFAULT_APP_SETTINGS.whatsapp) && (
             <motion.a 
               whileHover={{ y: -2, scale: 1.05 }}
               whileTap={{ scale: 0.95 }}
-              href={`https://wa.me/${(settings.whatsapp || DEFAULT_APP_SETTINGS.whatsapp || '966546870807').replace(/[^0-9]/g, '')}`} 
+              href={`https://wa.me/${(settings.whatsapp || DEFAULT_APP_SETTINGS.whatsapp || '966546870807').replace(/[^0-9]/g, '')}?text=${encodeURIComponent(lang === 'ar' ? 'السلام عليكم، لدي استفسار بخصوص خدمات DR.FIX' : 'Hello, I have an inquiry about DR.FIX services')}`} 
               target="_blank" 
               rel="noopener noreferrer"
               onClick={() => trackWhatsAppClick('footer_whatsapp')}
               className="w-10 h-10 bg-neutral-900/90 rounded-xl p-2 flex items-center justify-center border border-white/10 hover:border-brand-red hover:shadow-[0_0_12px_rgba(227,24,55,0.4)] transition-all shadow-sm group cursor-pointer shrink-0"
-              title="WhatsApp - واتساب"
+              title={lang === 'ar' ? 'واتساب للاستفسارات فقط' : 'WhatsApp Inquiries Only'}
             >
               <img 
                 src="/social/whatsapp.svg" 
-                alt="واتساب - WhatsApp" 
+                alt={lang === 'ar' ? 'واتساب للاستفسارات' : 'WhatsApp Inquiries'} 
                 className="w-5 h-5 object-contain group-hover:scale-110 transition-transform" 
                 loading="lazy"
               />

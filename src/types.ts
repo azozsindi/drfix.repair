@@ -37,6 +37,9 @@ export interface CustomerProfile {
   linkVerificationCodeHash?: string | null;
   linkVerificationExpiresAt?: number | null;
   linkVerificationStatus?: 'none' | 'pending' | 'verified';
+  phoneVerified?: boolean;
+  hasPassword?: boolean;
+  authProvider?: string;
   failedOtpAttempts?: number;
   blockedUntil?: number | null;
   lastOtpRequestAt?: number | null;

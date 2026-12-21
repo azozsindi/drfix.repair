@@ -215,6 +215,18 @@ interface TawkedOtpChallenge {
   maskedPhone: string;
   name: string;
   phone: string;
+  mode: 'register' | 'reset';
+}
+
+export interface StartOtpParams {
+  mode: 'register' | 'reset';
+  name?: string;
+  city?: string;
+  phone: string;
+  password: string;
+  humanToken: string;
+  humanAnswer: string;
+  website?: string;
 }
 
 interface CustomerContextType {
@@ -222,9 +234,13 @@ interface CustomerContextType {
   loading: boolean;
   isAuthOpen: boolean;
   setIsAuthOpen: (open: boolean) => void;
+  authModalMode: 'login' | 'register' | 'reset';
+  openAuthModal: (mode?: 'login' | 'register' | 'reset') => void;
   isPortalOpen: boolean;
   setIsPortalOpen: (open: boolean) => void;
-  startTawkedOtp: (name: string, phone: string) => Promise<{ success: boolean; maskedPhone?: string; cooldownSeconds?: number; error?: string }>;
+  fetchHumanChallenge: () => Promise<{ ok: boolean; humanToken?: string; question?: string }>;
+  loginWithPassword: (phone: string, password: string) => Promise<{ success: boolean; code?: string; error?: string }>;
+  startTawkedOtp: (params: StartOtpParams) => Promise<{ success: boolean; code?: string; maskedPhone?: string; cooldownSeconds?: number; error?: string }>;
   verifyTawkedOtp: (code: string) => Promise<{ success: boolean; isNewAccount?: boolean; error?: string }>;
   resendTawkedOtp: () => Promise<{ success: boolean; cooldownSeconds?: number; error?: string }>;
   otpChallenge: TawkedOtpChallenge | null;
@@ -251,9 +267,15 @@ export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [customer, setCustomer] = useState<CustomerProfile | null>(null);
   const [loading, setLoading] = useState(false);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<'login' | 'register' | 'reset'>('login');
   const [isPortalOpen, setIsPortalOpen] = useState(false);
   const [otpChallenge, setOtpChallenge] = useState<TawkedOtpChallenge | null>(null);
   const sessionTokenRef = useRef<string | null>(null);
+
+  const openAuthModal = (mode: 'login' | 'register' | 'reset' = 'login') => {
+    setAuthModalMode(mode);
+    setIsAuthOpen(true);
+  };
 
   const getCustomerAuthHeaders = (): Record<string, string> => {
     const headers: Record<string, string> = {
@@ -325,18 +347,105 @@ export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
   }, [customer]);
 
-  // Tawked Verify OTP Flow — Step 1: Send OTP
-  const startTawkedOtp = async (
-    rawName: string,
-    rawPhone: string
-  ): Promise<{ success: boolean; maskedPhone?: string; cooldownSeconds?: number; error?: string }> => {
-    const cleanName = rawName.trim().replace(/\s+/g, " ");
+  // Fetch server-signed human verification math question (anti-bot SMS shield)
+  const fetchHumanChallenge = async (): Promise<{ ok: boolean; humanToken?: string; question?: string }> => {
+    try {
+      const res = await fetch("/api/customer-auth/challenge", {
+        method: "GET",
+        credentials: "include",
+        headers: { "X-Requested-With": "XMLHttpRequest" }
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.ok && data?.humanToken && data?.question) {
+        return { ok: true, humanToken: data.humanToken, question: data.question };
+      }
+      return { ok: false };
+    } catch {
+      return { ok: false };
+    }
+  };
+
+  // Returning Customer Login — Phone + Password (ZERO SMS consumed!)
+  const loginWithPassword = async (
+    rawPhone: string,
+    rawPassword: string
+  ): Promise<{ success: boolean; code?: string; error?: string }> => {
     const phone = cleanSaudiPhone(rawPhone);
-    if (!cleanName || cleanName.length < 2) {
+    const password = rawPassword.trim();
+    if (!isValidSaudiMobile(phone)) {
+      return { success: false, error: "يرجى إدخال رقم جوال سعودي صحيح يبدأ بـ 05 ومكون من 10 أرقام." };
+    }
+    if (!password || password.length < 4) {
+      return { success: false, error: "يرجى إدخال كلمة المرور." };
+    }
+
+    setLoading(true);
+    try {
+      const res = await fetch("/api/customer-auth/login", {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest"
+        },
+        body: JSON.stringify({ phone, password })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok || !data?.customer) {
+        return {
+          success: false,
+          code: data?.code,
+          error: data?.message || "رقم الجوال أو كلمة المرور غير صحيحة."
+        };
+      }
+
+      if (data.sessionToken) {
+        sessionTokenRef.current = String(data.sessionToken);
+      }
+
+      const cleanCars = deduplicateCarsList(
+        Array.isArray(data.customer.cars) ? data.customer.cars : [],
+        data.customer.removedCars || []
+      );
+      setCustomer({ ...data.customer, cars: cleanCars });
+      setOtpChallenge(null);
+      setIsAuthOpen(false);
+      const isOnBookingPage = typeof window !== 'undefined' && window.location.pathname.startsWith('/booking');
+      if (!isOnBookingPage) {
+        setIsPortalOpen(true);
+      }
+
+      return { success: true };
+    } catch {
+      return {
+        success: false,
+        error: "تعذر الاتصال بالخادم. يرجى التحقق من الإنترنت والمحاولة مجدداً."
+      };
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Tawked Verify OTP Flow — One-Time Registration or Password Reset (Protected by Anti-Bot + Daily Caps)
+  const startTawkedOtp = async (
+    params: StartOtpParams
+  ): Promise<{ success: boolean; code?: string; maskedPhone?: string; cooldownSeconds?: number; error?: string }> => {
+    const cleanName = (params.name || "").trim().replace(/\s+/g, " ");
+    const cleanCity = (params.city || "").trim();
+    const phone = cleanSaudiPhone(params.phone);
+    const password = (params.password || "").trim();
+
+    if (params.mode === 'register' && (!cleanName || cleanName.length < 2)) {
       return { success: false, error: "يرجى إدخال اسمك الكامل (حرفين على الأقل)." };
     }
     if (!isValidSaudiMobile(phone)) {
       return { success: false, error: "يرجى إدخال رقم جوال سعودي صحيح يبدأ بـ 05 ومكون من 10 أرقام." };
+    }
+    if (!password || password.length < 6) {
+      return { success: false, error: "يرجى اختيار كلمة مرور من 6 أحرف أو أرقام على الأقل." };
+    }
+    if (!params.humanToken || !params.humanAnswer.trim()) {
+      return { success: false, code: 'HUMAN_CHECK_FAILED', error: "يرجى حل سؤال التحقق الأمني أولاً." };
     }
 
     setLoading(true);
@@ -348,25 +457,36 @@ export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           "Content-Type": "application/json",
           "X-Requested-With": "XMLHttpRequest"
         },
-        body: JSON.stringify({ name: cleanName, phone })
+        body: JSON.stringify({
+          mode: params.mode,
+          name: cleanName,
+          city: cleanCity,
+          phone,
+          password,
+          humanToken: params.humanToken,
+          humanAnswer: params.humanAnswer.trim(),
+          website: params.website || ""
+        })
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.ok || !data?.challengeToken) {
         return {
           success: false,
+          code: data?.code,
           error: data?.message || "تعذر إرسال رمز التحقق حالياً. يرجى المحاولة مجدداً."
         };
       }
       setOtpChallenge({
         token: data.challengeToken,
         maskedPhone: data.maskedPhone || phone,
-        name: cleanName,
-        phone
+        name: cleanName || "عميل DR.FIX",
+        phone,
+        mode: params.mode
       });
       return {
         success: true,
         maskedPhone: data.maskedPhone || phone,
-        cooldownSeconds: Number(data.cooldownSeconds || 60)
+        cooldownSeconds: Number(data.cooldownSeconds || 90)
       };
     } catch {
       return {
@@ -427,7 +547,10 @@ export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setCustomer({ ...data.customer, cars: cleanCars });
       setOtpChallenge(null);
       setIsAuthOpen(false);
-      setIsPortalOpen(true);
+      const isOnBookingPage = typeof window !== 'undefined' && window.location.pathname.startsWith('/booking');
+      if (!isOnBookingPage) {
+        setIsPortalOpen(true);
+      }
 
       return { success: true, isNewAccount: Boolean(data.isNewAccount) };
     } catch {
@@ -602,8 +725,12 @@ export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       loading,
       isAuthOpen,
       setIsAuthOpen,
+      authModalMode,
+      openAuthModal,
       isPortalOpen,
       setIsPortalOpen,
+      fetchHumanChallenge,
+      loginWithPassword,
       startTawkedOtp,
       verifyTawkedOtp,
       resendTawkedOtp,
@@ -624,12 +751,15 @@ export const CustomerProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 };
 
 // =========================================================================
-// Modal: Customer Auth (Name + Saudi Mobile + Tawked Verify OTP)
+// Modal: Customer Auth (Password Login [0 SMS] + Verified Registration [1 SMS])
 // =========================================================================
 export const CustomerAuthModal: React.FC = () => {
   const {
     isAuthOpen,
     setIsAuthOpen,
+    authModalMode,
+    fetchHumanChallenge,
+    loginWithPassword,
     startTawkedOtp,
     verifyTawkedOtp,
     resendTawkedOtp,
@@ -638,14 +768,54 @@ export const CustomerAuthModal: React.FC = () => {
     loading
   } = useCustomer();
 
+  const [mode, setMode] = useState<'login' | 'register' | 'reset'>('login');
   const [fullName, setFullName] = useState('');
+  const [cityInput, setCityInput] = useState('جدة');
   const [phoneInput, setPhoneInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+
+  // Anti-bot human verification check (only shown when SMS OTP will be sent)
+  const [humanToken, setHumanToken] = useState('');
+  const [humanQuestion, setHumanQuestion] = useState('');
+  const [humanAnswer, setHumanAnswer] = useState('');
+  const [honeypotWebsite, setHoneypotWebsite] = useState('');
+  const [loadingChallenge, setLoadingChallenge] = useState(false);
+
   const [otpCode, setOtpCode] = useState('');
   const [cooldown, setCooldown] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
   useScrollLock(isAuthOpen);
+
+  const loadNewHumanChallenge = async () => {
+    setLoadingChallenge(true);
+    setHumanAnswer('');
+    const res = await fetchHumanChallenge();
+    if (res.ok && res.humanToken && res.question) {
+      setHumanToken(res.humanToken);
+      setHumanQuestion(res.question);
+    }
+    setLoadingChallenge(false);
+  };
+
+  // Sync mode when modal opens
+  useEffect(() => {
+    if (isAuthOpen) {
+      setMode(authModalMode || 'login');
+      setErrorMsg(null);
+      setInfoMsg(null);
+    }
+  }, [isAuthOpen, authModalMode]);
+
+  // Load human verification challenge whenever entering register or reset mode
+  useEffect(() => {
+    if (isAuthOpen && !otpChallenge?.token && (mode === 'register' || mode === 'reset')) {
+      loadNewHumanChallenge();
+    }
+  }, [isAuthOpen, mode, otpChallenge?.token]);
 
   // Countdown timer for OTP resend cooldown
   useEffect(() => {
@@ -667,30 +837,75 @@ export const CustomerAuthModal: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isAuthOpen, setIsAuthOpen]);
 
-  // Reset transient feedback when reopening
-  useEffect(() => {
-    if (isAuthOpen) {
-      setErrorMsg(null);
-      setInfoMsg(null);
-    }
-  }, [isAuthOpen]);
-
   if (!isAuthOpen) return null;
 
   const isOtpStep = Boolean(otpChallenge?.token);
+
+  const switchMode = (next: 'login' | 'register' | 'reset') => {
+    setMode(next);
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setPasswordInput('');
+    setConfirmPasswordInput('');
+    setHumanAnswer('');
+  };
+
+  const handlePasswordLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setInfoMsg(null);
+    const res = await loginWithPassword(phoneInput, passwordInput);
+    if (!res.success) {
+      setErrorMsg(res.error || 'تعذر تسجيل الدخول.');
+      if (res.code === 'NEEDS_PASSWORD_SETUP') {
+        setInfoMsg('اضغط على "نسيت أو تعيين كلمة المرور" أدناه لتعيين كلمة مرور دائمة لحسابك.');
+      }
+      return;
+    }
+    setPasswordInput('');
+  };
 
   const handleStartOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     setInfoMsg(null);
-    const res = await startTawkedOtp(fullName, phoneInput);
-    if (!res.success) {
-      setErrorMsg(res.error || 'تعذر إرسال رمز التحقق.');
+
+    if (passwordInput.trim().length < 6) {
+      setErrorMsg('يرجى اختيار كلمة مرور من 6 أحرف أو أرقام على الأقل.');
       return;
     }
+    if (passwordInput.trim() !== confirmPasswordInput.trim()) {
+      setErrorMsg('كلمة المرور وتأكيد كلمة المرور غير متطابقتين.');
+      return;
+    }
+
+    const res = await startTawkedOtp({
+      mode: mode === 'reset' ? 'reset' : 'register',
+      name: fullName,
+      city: cityInput,
+      phone: phoneInput,
+      password: passwordInput,
+      humanToken,
+      humanAnswer,
+      website: honeypotWebsite
+    });
+
+    if (!res.success) {
+      setErrorMsg(res.error || 'تعذر إرسال رمز التحقق.');
+      if (res.code === 'ALREADY_REGISTERED') {
+        setMode('login');
+        setInfoMsg('حسابك موثّق مسبقاً — سجّل الدخول الآن بكلمة المرور بدون رسالة نصية.');
+        setPasswordInput('');
+        setConfirmPasswordInput('');
+      } else if (res.code === 'HUMAN_CHECK_FAILED' || res.code === 'TOO_FAST') {
+        loadNewHumanChallenge();
+      }
+      return;
+    }
+
     setOtpCode('');
-    setCooldown(res.cooldownSeconds || 60);
-    setInfoMsg('تم إرسال رمز التحقق إلى جوالك بنجاح.');
+    setCooldown(res.cooldownSeconds || 90);
+    setInfoMsg('تم إرسال رمز التوثيق إلى جوالك. بعد التأكيد ستدخل مستقبلاً بكلمة المرور بدون رسائل.');
   };
 
   const handleVerifyOtp = async (e: React.FormEvent) => {
@@ -703,6 +918,8 @@ export const CustomerAuthModal: React.FC = () => {
       return;
     }
     setOtpCode('');
+    setPasswordInput('');
+    setConfirmPasswordInput('');
   };
 
   const handleResend = async () => {
@@ -714,7 +931,7 @@ export const CustomerAuthModal: React.FC = () => {
       setErrorMsg(res.error || 'تعذر إعادة إرسال رمز التحقق.');
       return;
     }
-    setCooldown(res.cooldownSeconds || 60);
+    setCooldown(res.cooldownSeconds || 90);
     setInfoMsg('تم إعادة إرسال رمز تحقق جديد إلى جوالك.');
   };
 
@@ -723,6 +940,7 @@ export const CustomerAuthModal: React.FC = () => {
     setOtpCode('');
     setErrorMsg(null);
     setInfoMsg(null);
+    loadNewHumanChallenge();
   };
 
   return (
@@ -746,12 +964,22 @@ export const CustomerAuthModal: React.FC = () => {
             </div>
             <div>
               <h3 className="text-base sm:text-lg font-display font-black text-white leading-tight">
-                {isOtpStep ? 'تأكيد رمز التحقق' : 'حساب عملاء DR.FIX'}
+                {isOtpStep
+                  ? 'تأكيد توثيق الجوال'
+                  : mode === 'register'
+                  ? 'إنشاء وتوثيق حساب جديد'
+                  : mode === 'reset'
+                  ? 'استعادة / تعيين كلمة المرور'
+                  : 'تسجيل دخول العملاء'}
               </h3>
               <p className="text-[11px] text-gray-400">
                 {isOtpStep
-                  ? 'أدخل الرمز المرسل إلى رقم جوالك للدخول'
-                  : 'دخول سريع بالاسم ورقم الجوال بدون كلمة مرور'}
+                  ? 'أدخل الرمز المرسل مرة واحدة لتوثيق حسابك'
+                  : mode === 'register'
+                  ? 'توثيق لمرة واحدة فقط ثم دخول مباشر بكلمة المرور'
+                  : mode === 'reset'
+                  ? 'أعد تعيين كلمة مرورك بتوثيق رقم الجوال'
+                  : 'ادخل مباشرة برقم جوالك وكلمة المرور'}
               </p>
             </div>
           </div>
@@ -771,29 +999,54 @@ export const CustomerAuthModal: React.FC = () => {
         <div className="p-5 sm:p-6 space-y-4 overflow-y-auto">
           {!isOtpStep ? (
             <>
-              {/* Account Benefits */}
-              <div className="space-y-2.5 bg-white/[0.03] border border-white/10 rounded-2xl p-3.5">
-                <div className="flex items-center gap-3 text-xs text-gray-200">
-                  <div className="w-7 h-7 rounded-lg bg-brand-red/20 border border-brand-red/30 flex items-center justify-center shrink-0">
-                    <Car className="w-3.5 h-3.5 text-brand-red" />
-                  </div>
-                  <span className="font-medium">حفظ سياراتك وبياناتك لطلب الصيانة بضغطة واحدة</span>
+              {/* Mode Switcher Tabs (Login vs Register) */}
+              {mode !== 'reset' ? (
+                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-white/[0.04] border border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => switchMode('login')}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                      mode === 'login'
+                        ? 'bg-brand-red text-white shadow-md shadow-brand-red/25'
+                        : 'text-gray-300 hover:text-white'
+                    }`}
+                  >
+                    تسجيل الدخول
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchMode('register')}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                      mode === 'register'
+                        ? 'bg-brand-red text-white shadow-md shadow-brand-red/25'
+                        : 'text-gray-300 hover:text-white'
+                    }`}
+                  >
+                    حساب جديد وتوثيق
+                  </button>
                 </div>
+              ) : (
+                <div className="flex items-center justify-between pb-1">
+                  <span className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                    <Shield className="w-4 h-4" />
+                    <span>تعيين كلمة مرور جديدة للحساب المسجل</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => switchMode('login')}
+                    className="text-xs font-bold text-gray-400 hover:text-white cursor-pointer"
+                  >
+                    رجوع للدخول
+                  </button>
+                </div>
+              )}
 
-                <div className="flex items-center gap-3 text-xs text-gray-200">
-                  <div className="w-7 h-7 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
-                    <Wrench className="w-3.5 h-3.5 text-emerald-400" />
-                  </div>
-                  <span className="font-medium">متابعة حالة طلباتك وتقارير الفحص والصيانة</span>
+              {infoMsg && (
+                <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-xs text-emerald-300 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{infoMsg}</span>
                 </div>
-
-                <div className="flex items-center gap-3 text-xs text-gray-200">
-                  <div className="w-7 h-7 rounded-lg bg-white/10 border border-white/15 flex items-center justify-center shrink-0">
-                    <FileText className="w-3.5 h-3.5 text-gray-200" />
-                  </div>
-                  <span className="font-medium">سجل كامل ومنظم لجميع زياراتك وطلباتك السابقة</span>
-                </div>
-              </div>
+              )}
 
               {errorMsg && (
                 <div className="p-3.5 rounded-2xl bg-brand-red/15 border border-brand-red/40 text-xs text-white flex items-start gap-2.5 animate-fadeIn">
@@ -802,65 +1055,260 @@ export const CustomerAuthModal: React.FC = () => {
                 </div>
               )}
 
-              <form onSubmit={handleStartOtp} className="space-y-3.5">
-                <div className="space-y-1.5">
-                  <label htmlFor="drfix-auth-name" className="text-xs font-bold text-gray-300 flex items-center gap-1.5">
-                    <User className="w-3.5 h-3.5 text-brand-red" />
-                    <span>الاسم الكامل</span>
-                  </label>
-                  <input
-                    id="drfix-auth-name"
-                    type="text"
-                    required
-                    autoComplete="name"
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="مثال: عبدالعزيز سندي"
-                    className="w-full min-h-[46px] bg-white/5 border border-white/15 rounded-xl px-4 py-2.5 text-sm text-white placeholder-gray-500 focus:border-brand-red focus:outline-none transition-all"
-                  />
-                </div>
+              {/* TAB 1: RETURNING CUSTOMER LOGIN (PHONE + PASSWORD — 0 SMS!) */}
+              {mode === 'login' && (
+                <form onSubmit={handlePasswordLogin} className="space-y-3.5">
+                  <div className="space-y-1.5">
+                    <label htmlFor="drfix-login-phone" className="text-xs font-bold text-gray-300 flex items-center gap-1.5">
+                      <Phone className="w-3.5 h-3.5 text-brand-red" />
+                      <span>رقم الجوال السعودي</span>
+                    </label>
+                    <input
+                      id="drfix-login-phone"
+                      type="tel"
+                      required
+                      inputMode="tel"
+                      autoComplete="tel"
+                      dir="ltr"
+                      value={phoneInput}
+                      onChange={(e) => setPhoneInput(e.target.value)}
+                      placeholder="05XXXXXXXX"
+                      className="w-full min-h-[46px] bg-white/5 border border-white/15 rounded-xl px-4 py-2.5 text-sm text-white placeholder-gray-500 focus:border-brand-red focus:outline-none transition-all text-right font-mono tracking-wider"
+                    />
+                  </div>
 
-                <div className="space-y-1.5">
-                  <label htmlFor="drfix-auth-phone" className="text-xs font-bold text-gray-300 flex items-center gap-1.5">
-                    <Phone className="w-3.5 h-3.5 text-brand-red" />
-                    <span>رقم الجوال السعودي</span>
-                  </label>
-                  <input
-                    id="drfix-auth-phone"
-                    type="tel"
-                    required
-                    inputMode="tel"
-                    autoComplete="tel"
-                    dir="ltr"
-                    value={phoneInput}
-                    onChange={(e) => setPhoneInput(e.target.value)}
-                    placeholder="05XXXXXXXX"
-                    className="w-full min-h-[46px] bg-white/5 border border-white/15 rounded-xl px-4 py-2.5 text-sm text-white placeholder-gray-500 focus:border-brand-red focus:outline-none transition-all text-right font-mono tracking-wider"
-                  />
-                </div>
+                  <div className="space-y-1.5">
+                    <label htmlFor="drfix-login-password" className="text-xs font-bold text-gray-300 flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5 text-brand-red" />
+                      <span>كلمة المرور</span>
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="drfix-login-password"
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        autoComplete="current-password"
+                        value={passwordInput}
+                        onChange={(e) => setPasswordInput(e.target.value)}
+                        placeholder="أدخل كلمة المرور"
+                        className="w-full min-h-[46px] bg-white/5 border border-white/15 rounded-xl px-4 pl-11 py-2.5 text-sm text-white placeholder-gray-500 focus:border-brand-red focus:outline-none transition-all"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword(v => !v)}
+                        className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-white cursor-pointer"
+                        aria-label="إظهار أو إخفاء كلمة المرور"
+                      >
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
 
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="w-full py-3.5 px-4 bg-brand-red hover:bg-red-700 text-white font-display font-black text-sm rounded-2xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-brand-red/25 disabled:opacity-60"
-                >
-                  {loading ? (
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="w-full py-3.5 px-4 bg-brand-red hover:bg-red-700 text-white font-display font-black text-sm rounded-2xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-brand-red/25 disabled:opacity-60"
+                  >
+                    {loading ? (
+                      <>
+                        <span className="inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                        <span>جاري تسجيل الدخول...</span>
+                      </>
+                    ) : (
+                      <>
+                        <UserCheck className="w-4 h-4" />
+                        <span>دخول لحسابي</span>
+                      </>
+                    )}
+                  </button>
+
+                  <div className="flex items-center justify-between pt-2 border-t border-white/10 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => switchMode('reset')}
+                      className="text-gray-400 hover:text-white font-bold cursor-pointer transition-colors"
+                    >
+                      نسيت أو لم تعيّن كلمة المرور؟
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => switchMode('register')}
+                      className="text-brand-red hover:text-red-400 font-bold cursor-pointer transition-colors"
+                    >
+                      عميل جديد؟ أنشئ حسابك
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* TAB 2 & 3: NEW ACCOUNT REGISTRATION OR PASSWORD RESET (1-TIME SMS + HUMAN CHECK) */}
+              {(mode === 'register' || mode === 'reset') && (
+                <form onSubmit={handleStartOtp} className="space-y-3">
+                  {/* Invisible Honeypot Field to trap automated bots */}
+                  <div className="hidden" aria-hidden="true">
+                    <input
+                      type="text"
+                      tabIndex={-1}
+                      autoComplete="off"
+                      value={honeypotWebsite}
+                      onChange={(e) => setHoneypotWebsite(e.target.value)}
+                      name="website"
+                    />
+                  </div>
+
+                  {mode === 'register' && (
                     <>
-                      <span className="inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                      <span>جاري إرسال رمز التحقق...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Lock className="w-4 h-4" />
-                      <span>إرسال رمز التحقق</span>
+                      <div className="space-y-1.5">
+                        <label htmlFor="drfix-auth-name" className="text-xs font-bold text-gray-300 flex items-center gap-1.5">
+                          <User className="w-3.5 h-3.5 text-brand-red" />
+                          <span>الاسم الكامل *</span>
+                        </label>
+                        <input
+                          id="drfix-auth-name"
+                          type="text"
+                          required
+                          autoComplete="name"
+                          value={fullName}
+                          onChange={(e) => setFullName(e.target.value)}
+                          placeholder="مثال: عبدالعزيز سندي"
+                          className="w-full min-h-[44px] bg-white/5 border border-white/15 rounded-xl px-4 py-2 text-sm text-white placeholder-gray-500 focus:border-brand-red focus:outline-none transition-all"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label htmlFor="drfix-auth-city" className="text-xs font-bold text-gray-300 flex items-center gap-1.5">
+                          <MapPin className="w-3.5 h-3.5 text-brand-red" />
+                          <span>المدينة / الحي</span>
+                        </label>
+                        <input
+                          id="drfix-auth-city"
+                          type="text"
+                          value={cityInput}
+                          onChange={(e) => setCityInput(e.target.value)}
+                          placeholder="مثال: جدة - حي الروضة"
+                          className="w-full min-h-[44px] bg-white/5 border border-white/15 rounded-xl px-4 py-2 text-sm text-white placeholder-gray-500 focus:border-brand-red focus:outline-none transition-all"
+                        />
+                      </div>
                     </>
                   )}
-                </button>
-              </form>
 
-              <p className="text-[11px] text-gray-500 text-center leading-relaxed">
-                سيصلك رمز تحقق فوري عبر رسالة نصية لتأكيد رقم جوالك وإنشاء أو فتح حسابك الشخصي بأمان.
-              </p>
+                  <div className="space-y-1.5">
+                    <label htmlFor="drfix-auth-phone" className="text-xs font-bold text-gray-300 flex items-center gap-1.5">
+                      <Phone className="w-3.5 h-3.5 text-brand-red" />
+                      <span>رقم الجوال السعودي *</span>
+                    </label>
+                    <input
+                      id="drfix-auth-phone"
+                      type="tel"
+                      required
+                      inputMode="tel"
+                      autoComplete="tel"
+                      dir="ltr"
+                      value={phoneInput}
+                      onChange={(e) => setPhoneInput(e.target.value)}
+                      placeholder="05XXXXXXXX"
+                      className="w-full min-h-[44px] bg-white/5 border border-white/15 rounded-xl px-4 py-2 text-sm text-white placeholder-gray-500 focus:border-brand-red focus:outline-none transition-all text-right font-mono tracking-wider"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="space-y-1.5">
+                      <label htmlFor="drfix-reg-pass" className="text-xs font-bold text-gray-300 flex items-center gap-1.5">
+                        <Lock className="w-3.5 h-3.5 text-brand-red" />
+                        <span>{mode === 'reset' ? 'كلمة المرور الجديدة *' : 'كلمة المرور *'}</span>
+                      </label>
+                      <input
+                        id="drfix-reg-pass"
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        autoComplete="new-password"
+                        value={passwordInput}
+                        onChange={(e) => setPasswordInput(e.target.value)}
+                        placeholder="6 أحرف أو أرقام"
+                        className="w-full min-h-[44px] bg-white/5 border border-white/15 rounded-xl px-3.5 py-2 text-sm text-white placeholder-gray-500 focus:border-brand-red focus:outline-none transition-all"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label htmlFor="drfix-reg-pass2" className="text-xs font-bold text-gray-300 flex items-center gap-1.5">
+                        <Lock className="w-3.5 h-3.5 text-gray-400" />
+                        <span>تأكيد كلمة المرور *</span>
+                      </label>
+                      <input
+                        id="drfix-reg-pass2"
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        autoComplete="new-password"
+                        value={confirmPasswordInput}
+                        onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                        placeholder="أعد كتابتها"
+                        className="w-full min-h-[44px] bg-white/5 border border-white/15 rounded-xl px-3.5 py-2 text-sm text-white placeholder-gray-500 focus:border-brand-red focus:outline-none transition-all"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Anti-Bot Human Verification Challenge */}
+                  <div className="p-3 rounded-2xl bg-white/[0.04] border border-white/15 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="drfix-human-check" className="text-xs font-bold text-gray-200 flex items-center gap-1.5">
+                        <Shield className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        <span>تحقق أمني سريع:</span>
+                        <span className="text-brand-red font-black">
+                          {loadingChallenge ? '...' : (humanQuestion || 'جاري التحميل...')}
+                        </span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={loadNewHumanChallenge}
+                        className="text-[11px] text-gray-400 hover:text-white underline cursor-pointer shrink-0"
+                      >
+                        تغيير السؤال
+                      </button>
+                    </div>
+                    <input
+                      id="drfix-human-check"
+                      type="text"
+                      required
+                      inputMode="numeric"
+                      dir="ltr"
+                      value={humanAnswer}
+                      onChange={(e) => {
+                        const ascii = e.target.value
+                          .replace(/[٠-٩]/g, d => '0123456789'['٠١٢٣٤٥٦٧٨٩'.indexOf(d)])
+                          .replace(/[۰-۹]/g, d => '0123456789'['۰۱۲۳۴۵۶۷۸۹'.indexOf(d)])
+                          .replace(/\D/g, '');
+                        setHumanAnswer(ascii);
+                      }}
+                      placeholder="اكتب الناتج هنا"
+                      className="w-full min-h-[40px] bg-black/50 border border-white/15 rounded-xl px-3.5 py-2 text-sm text-white placeholder-gray-500 focus:border-emerald-400 focus:outline-none text-center font-mono font-bold"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={loading || loadingChallenge || !humanToken}
+                    className="w-full py-3.5 px-4 bg-brand-red hover:bg-red-700 text-white font-display font-black text-sm rounded-2xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-brand-red/25 disabled:opacity-60"
+                  >
+                    {loading ? (
+                      <>
+                        <span className="inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                        <span>جاري إرسال رمز التوثيق...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Shield className="w-4 h-4" />
+                        <span>{mode === 'reset' ? 'إرسال رمز التوثيق وتغيير كلمة المرور' : 'إرسال رمز التوثيق لمرة واحدة'}</span>
+                      </>
+                    )}
+                  </button>
+
+                  <p className="text-[11px] text-gray-500 text-center leading-relaxed">
+                    التوثيق برسالة نصية يتم لمرة واحدة فقط لتأكيد ملكية رقمك، وبعدها تدخل مباشرة بكلمة المرور بدون رسائل.
+                  </p>
+                </form>
+              )}
             </>
           ) : (
             <>
@@ -870,7 +1318,7 @@ export const CustomerAuthModal: React.FC = () => {
                   <Phone className="w-5 h-5 text-brand-red" />
                 </div>
                 <p className="text-xs text-gray-300">
-                  مرحباً <span className="font-bold text-white">{otpChallenge?.name}</span>، تم إرسال رمز التحقق إلى:
+                  مرحباً <span className="font-bold text-white">{otpChallenge?.name}</span>، تم إرسال رمز التوثيق إلى:
                 </p>
                 <p className="text-base font-mono font-black text-white tracking-widest" dir="ltr">
                   {otpChallenge?.maskedPhone}
@@ -926,12 +1374,12 @@ export const CustomerAuthModal: React.FC = () => {
                   {loading ? (
                     <>
                       <span className="inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                      <span>جاري التحقق والدخول...</span>
+                      <span>جاري التوثيق والدخول...</span>
                     </>
                   ) : (
                     <>
                       <UserCheck className="w-4 h-4" />
-                      <span>تأكيد والدخول لحسابي</span>
+                      <span>توثيق الحساب والدخول</span>
                     </>
                   )}
                 </button>
@@ -953,7 +1401,7 @@ export const CustomerAuthModal: React.FC = () => {
                   disabled={loading}
                   className="text-brand-red hover:text-red-400 font-bold transition-colors cursor-pointer"
                 >
-                  تعديل رقم الجوال
+                  تعديل البيانات
                 </button>
               </div>
             </>
@@ -2063,44 +2511,75 @@ export const CustomerPortalModal: React.FC = () => {
                     تم إنشاء كرت الصيانة الإلكتروني وحفظه في حسابك. جاري تحويلك إلى قائمة الطلبات...
                   </p>
                 </div>
+              ) : !customer.cars || customer.cars.length === 0 ? (
+                <div className="p-6 text-center rounded-2xl bg-white/[0.03] border border-[#F52B35]/30 space-y-3 animate-fadeIn">
+                  <div className="w-12 h-12 rounded-2xl bg-[#F52B35]/15 border border-[#F52B35]/30 text-[#F52B35] flex items-center justify-center mx-auto">
+                    <Car className="w-6 h-6" />
+                  </div>
+                  <h4 className="font-bold text-base text-white">أضف سيارتك أولاً قبل حجز الموعد</h4>
+                  <p className="text-xs text-gray-300 leading-relaxed max-w-sm mx-auto">
+                    لتنظيم سجل الصيانة والتقارير المصورة لكل سيارة بدقة، يجب إضافة سيارتك في حسابك أولاً ثم حجز الموعد.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('cars');
+                      setShowAddCarForm(true);
+                    }}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#F52B35] hover:bg-red-700 text-white text-xs font-black transition-all cursor-pointer shadow-lg shadow-[#F52B35]/25"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>إضافة سيارتي الآن</span>
+                  </button>
+                </div>
               ) : (
                 <form onSubmit={handleCreateNewRequest} className="space-y-4">
-                  {/* Select Registered Car or Custom Car */}
+                  {/* Select Registered Car (Mandatory from saved vehicles) */}
                   <div className="space-y-2">
-                    <label className="text-xs font-bold text-gray-300 block">
-                      السيارة المطلوبة للصيانة *
-                    </label>
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-bold text-gray-300 block">
+                        اختر سيارتك المسجلة *
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab('cars');
+                          setShowAddCarForm(true);
+                        }}
+                        className="text-[11px] font-bold text-[#F52B35] hover:underline cursor-pointer"
+                      >
+                        + إضافة سيارة أخرى
+                      </button>
+                    </div>
 
-                    {customer.cars && customer.cars.length > 0 && (
-                      <div className="flex flex-wrap gap-2 mb-2">
-                        {customer.cars.map(c => {
-                          const label = `${c.make} ${c.model} (${c.year})`;
-                          const isSel = newReqCarModel === label;
-                          return (
-                            <button
-                              key={c.id}
-                              type="button"
-                              onClick={() => setNewReqCarModel(label)}
-                              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer border ${
-                                isSel 
-                                  ? 'bg-[#F52B35] text-white border-[#F52B35] shadow-md shadow-[#F52B35]/25' 
-                                  : 'bg-white/5 text-gray-300 border-white/10 hover:border-white/30'
-                              }`}
-                            >
-                              🚘 {c.make} {c.model}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
+                    <div className="flex flex-wrap gap-2">
+                      {customer.cars.map(c => {
+                        const label = `${c.make} ${c.model} (${c.year})`;
+                        const isSel = newReqCarModel === label;
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => setNewReqCarModel(label)}
+                            className={`px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer border ${
+                              isSel 
+                                ? 'bg-[#F52B35] text-white border-[#F52B35] shadow-md shadow-[#F52B35]/25' 
+                                : 'bg-white/5 text-gray-300 border-white/10 hover:border-white/30'
+                            }`}
+                          >
+                            🚘 {c.make} {c.model} {c.year}
+                          </button>
+                        );
+                      })}
+                    </div>
 
                     <input
                       type="text"
                       required
+                      readOnly
                       value={newReqCarModel}
-                      onChange={e => setNewReqCarModel(e.target.value)}
-                      placeholder="مثال: تويوتا كامري 2023 أو مازدا CX9"
-                      className="w-full bg-black/50 border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white outline-none focus:border-[#F52B35]"
+                      placeholder="اضغط على إحدى سياراتك أعلاه لاختيارها"
+                      className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-2.5 text-xs text-gray-200 outline-none cursor-not-allowed"
                     />
                   </div>
 
