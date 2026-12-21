@@ -1,10 +1,17 @@
 // Unified Notification Engine for DR.FIX
 // Consolidates: notify-booking, notify-review, notify-visit, notify-customer-registration, fcm-notify
-import firebaseConfig from '../firebase-applet-config.json';
+const firebaseConfig = {
+  projectId: process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || 'hr-system-2026',
+  apiKey: process.env.VITE_FIREBASE_API_KEY || process.env.FIREBASE_API_KEY || 'AIzaSyCSHgY3CAhV7ZLDZL2GkIOZhmbD2pK0J7g',
+  firestoreDatabaseId:
+    process.env.VITE_FIREBASE_DATABASE_ID ||
+    process.env.FIREBASE_DATABASE_ID ||
+    'ai-studio-remixremixdrfix-e1e9871e-7d4a-4013-91c4-cbaa38ac0601'
+};
 
 const DEFAULT_BOT_TOKEN = '8172576765:AAHhOYxpOlaX-Ly0FlN4dHtbHx9t4QYNLQE';
 const DEFAULT_ADMIN_ID = '867105778';
-const PROJECT_ID = firebaseConfig.projectId || 'hr-system-2026';
+const PROJECT_ID = firebaseConfig.projectId;
 
 function escapeHtml(text: any): string {
   if (text === undefined || text === null) return '';

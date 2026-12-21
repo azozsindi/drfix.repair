@@ -1,4 +1,4 @@
-import { Request, Response } from 'express';
+import type { Request, Response } from 'express';
 import crypto from 'crypto';
 import path from 'path';
 import fs from 'fs';
@@ -17,7 +17,7 @@ import {
   orderBy,
   limit
 } from 'firebase/firestore';
-import {
+import type {
   AccountingServiceInvoice,
   AccountingVoucher,
   AccountingPurchase,
@@ -29,7 +29,46 @@ import {
   ExpenseCategory,
   AccountingPaymentMethod
 } from '../src/types/accounting';
-import { hashPasswordScrypt, verifyPasswordScrypt } from '../src/lib/passwordSecurity';
+
+// Self-contained scrypt password helpers (avoids relative ESM import issues on Vercel Node 22)
+const SCRYPT_KEYLEN = 64;
+
+function hashPasswordScrypt(password: string): string {
+  if (!password || typeof password !== 'string') {
+    throw new Error('Password must be a non-empty string');
+  }
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derivedKey = crypto.scryptSync(password, salt, SCRYPT_KEYLEN);
+  return `scrypt:${salt}:${derivedKey.toString('hex')}`;
+}
+
+function verifyPasswordScrypt(
+  passwordAttempt: string,
+  storedValue: string | null | undefined
+): { valid: boolean; needsUpgrade: boolean } {
+  if (!storedValue || typeof storedValue !== 'string') {
+    return { valid: false, needsUpgrade: false };
+  }
+  const cleanAttempt = String(passwordAttempt || '').trim();
+  const cleanStored = String(storedValue).trim();
+
+  if (cleanStored.startsWith('scrypt:')) {
+    const parts = cleanStored.split(':');
+    if (parts.length !== 3) return { valid: false, needsUpgrade: false };
+    const [, salt, expectedHex] = parts;
+    try {
+      const derivedKey = crypto.scryptSync(cleanAttempt, salt, SCRYPT_KEYLEN);
+      const expectedKey = Buffer.from(expectedHex, 'hex');
+      if (derivedKey.length !== expectedKey.length) return { valid: false, needsUpgrade: false };
+      return { valid: crypto.timingSafeEqual(derivedKey, expectedKey), needsUpgrade: false };
+    } catch {
+      return { valid: false, needsUpgrade: false };
+    }
+  }
+
+  const valid = cleanStored === cleanAttempt;
+  return { valid, needsUpgrade: valid };
+}
 
 // ==========================================================
 // Firebase Client Initialization for Server-side Operations

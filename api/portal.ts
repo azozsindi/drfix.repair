@@ -1,4 +1,4 @@
-import { Request, Response } from 'express';
+import type { Request, Response } from 'express';
 import crypto from 'crypto';
 import { initializeApp, getApps } from 'firebase/app';
 import {
@@ -18,7 +18,46 @@ import {
   serverTimestamp
 } from 'firebase/firestore';
 import { getAuth, signInWithEmailAndPassword } from 'firebase/auth';
-import { hashPasswordScrypt, verifyPasswordScrypt } from '../src/lib/passwordSecurity';
+
+// Self-contained scrypt password helpers (avoids relative ESM import issues on Vercel Node 22)
+const SCRYPT_KEYLEN = 64;
+
+function hashPasswordScrypt(password: string): string {
+  if (!password || typeof password !== 'string') {
+    throw new Error('Password must be a non-empty string');
+  }
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derivedKey = crypto.scryptSync(password, salt, SCRYPT_KEYLEN);
+  return `scrypt:${salt}:${derivedKey.toString('hex')}`;
+}
+
+function verifyPasswordScrypt(
+  passwordAttempt: string,
+  storedValue: string | null | undefined
+): { valid: boolean; needsUpgrade: boolean } {
+  if (!storedValue || typeof storedValue !== 'string') {
+    return { valid: false, needsUpgrade: false };
+  }
+  const cleanAttempt = String(passwordAttempt || '').trim();
+  const cleanStored = String(storedValue).trim();
+
+  if (cleanStored.startsWith('scrypt:')) {
+    const parts = cleanStored.split(':');
+    if (parts.length !== 3) return { valid: false, needsUpgrade: false };
+    const [, salt, expectedHex] = parts;
+    try {
+      const derivedKey = crypto.scryptSync(cleanAttempt, salt, SCRYPT_KEYLEN);
+      const expectedKey = Buffer.from(expectedHex, 'hex');
+      if (derivedKey.length !== expectedKey.length) return { valid: false, needsUpgrade: false };
+      return { valid: crypto.timingSafeEqual(derivedKey, expectedKey), needsUpgrade: false };
+    } catch {
+      return { valid: false, needsUpgrade: false };
+    }
+  }
+
+  const valid = cleanStored === cleanAttempt;
+  return { valid, needsUpgrade: valid };
+}
 
 // =========================================================================
 // CONFIGURATION & WORKER AUTH
@@ -494,7 +533,7 @@ export default async function portalHandler(req: Request, res: Response) {
     return res.status(200).end();
   }
 
-  const clientIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0].trim() || req.socket.remoteAddress || 'unknown';
+  const clientIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0].trim() || req.socket?.remoteAddress || 'unknown';
   const fullUrl = req.originalUrl || req.url || '';
   const parsedUrl = new URL(fullUrl, 'https://drfix.local');
   const pathname = parsedUrl.pathname;
