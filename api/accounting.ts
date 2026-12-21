@@ -16,7 +16,7 @@ import {
   where,
   orderBy,
   limit
-} from 'firebase/firestore';
+} from 'firebase/firestore/lite';
 import type {
   AccountingServiceInvoice,
   AccountingVoucher,
@@ -73,12 +73,21 @@ function verifyPasswordScrypt(
 // ==========================================================
 // Firebase Client Initialization for Server-side Operations
 // ==========================================================
+function cleanEnv(val?: string): string {
+  return String(val || '').trim().replace(/^["']|["']$/g, '').trim();
+}
+
+const DEFAULT_WORKER_PASSWORD = 'DRFixSecureAccountingWorker2026!#';
+
 const FIREBASE_CONFIG = {
-  projectId: process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || 'hr-system-2026',
+  projectId: cleanEnv(process.env.VITE_FIREBASE_PROJECT_ID) || cleanEnv(process.env.FIREBASE_PROJECT_ID) || 'hr-system-2026',
   appId: '1:262129832067:web:dc1ddee9ef7ef29befcbb6',
-  apiKey: process.env.VITE_FIREBASE_API_KEY || process.env.FIREBASE_API_KEY || 'AIzaSyCSHgY3CAhV7ZLDZL2GkIOZhmbD2pK0J7g',
+  apiKey: cleanEnv(process.env.VITE_FIREBASE_API_KEY) || cleanEnv(process.env.FIREBASE_API_KEY) || 'AIzaSyCSHgY3CAhV7ZLDZL2GkIOZhmbD2pK0J7g',
   authDomain: 'hr-system-2026.firebaseapp.com',
-  firestoreDatabaseId: process.env.VITE_FIREBASE_DATABASE_ID || process.env.FIREBASE_DATABASE_ID || 'ai-studio-remixremixdrfix-e1e9871e-7d4a-4013-91c4-cbaa38ac0601',
+  firestoreDatabaseId:
+    cleanEnv(process.env.VITE_FIREBASE_DATABASE_ID) ||
+    cleanEnv(process.env.FIREBASE_DATABASE_ID) ||
+    'ai-studio-remixremixdrfix-e1e9871e-7d4a-4013-91c4-cbaa38ac0601',
   storageBucket: 'hr-system-2026.firebasestorage.app',
   messagingSenderId: '262129832067'
 };
@@ -86,7 +95,7 @@ const FIREBASE_CONFIG = {
 import { getAuth, signInWithEmailAndPassword } from 'firebase/auth';
 
 const WORKER_EMAIL = 'accounting-engine@drfix.repair';
-const WORKER_PASSWORD = process.env.ACCOUNTING_WORKER_PASSWORD || 'DRFixSecureAccountingWorker2026!#';
+const WORKER_PASSWORD = cleanEnv(process.env.ACCOUNTING_WORKER_PASSWORD) || DEFAULT_WORKER_PASSWORD;
 
 let dbInstance: any = null;
 let authPromise: Promise<any> | null = null;
@@ -94,15 +103,22 @@ let authPromise: Promise<any> | null = null;
 async function getDb() {
   const app = getApps().length > 0 ? getApps()[0] : initializeApp(FIREBASE_CONFIG);
   const auth = getAuth(app);
-  if (!auth.currentUser) {
+  if (!auth.currentUser || auth.currentUser.email !== WORKER_EMAIL) {
     if (!authPromise) {
       authPromise = signInWithEmailAndPassword(auth, WORKER_EMAIL, WORKER_PASSWORD)
+        .catch(async (err) => {
+          if (WORKER_PASSWORD !== DEFAULT_WORKER_PASSWORD) {
+            return signInWithEmailAndPassword(auth, WORKER_EMAIL, DEFAULT_WORKER_PASSWORD);
+          }
+          throw err;
+        })
         .then(() => {
           authPromise = null;
         })
         .catch((err) => {
           authPromise = null;
-          console.error('[Accounting Engine Worker Auth Error]:', err.message);
+          console.error('[Accounting Engine Worker Auth Error]:', err?.code || err?.message);
+          throw err;
         });
     }
     await authPromise;
